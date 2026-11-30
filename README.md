@@ -19,14 +19,25 @@ Dans le `.claude/settings.json` du dépôt cible :
 }
 ```
 
-Ou, dans Claude Code :
+Et, sur la machine qui fait tourner la boucle, installer aussi le plugin au niveau de l'utilisateur, dans Claude Code (`/plugin install deliver@deliver`, portée « user ») ou en ligne de commande :
 
 ```
-/plugin marketplace add <propriétaire>/deliver
-/plugin install deliver@deliver
+claude plugin marketplace add <propriétaire>/deliver --scope user
+claude plugin install deliver@deliver --scope user
 ```
+
+L'installation au niveau de l'utilisateur rend `/deliver:manual` connu de toute session, quel que soit le `.claude/settings.json` de la branche où elle s'ouvre. Sans elle, une session lancée ou reprise dans un worktree dont la branche n'active pas encore le plugin (partie de la branche par défaut avant sa configuration) ne connaît pas `/deliver:manual`.
 
 Prérequis sur la machine : `bash`, `git`, `jq`, `flock`, `gh` (connecté, avec le scope `project` : `gh auth refresh -s project`) et `claude`.
+
+### Migration depuis des skills locales
+
+Un dépôt qui livrait déjà par des skills locales (`/deliver`, `/auto-deliver` dans `.claude/skills/`) peut avoir des livraisons en cours, dans des worktrees dont la branche précède l'adoption du plugin : leur `.claude/settings.json` n'active pas le plugin, et la boucle y reprend les sessions par `/deliver:manual --auto #N`. Avant de lancer `/deliver:auto`, au choix :
+
+- installer le plugin au niveau de l'utilisateur (ci-dessus), ce qui suffit ;
+- ou fusionner la branche par défaut dans chaque branche de livraison en cours (`git merge origin/main` dans le worktree, puis push), pour qu'elle active le plugin.
+
+Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la signale bloquée au bout de `loop.stallMinutes`.
 
 ## Commandes
 
@@ -91,14 +102,14 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `commands.teardown` | non | | nettoyage avant la suppression d'un worktree, son chemin en `$1` |
 | `conventions` | non | `[]` | fichiers ou dossiers de conventions à lire avant de coder |
 | `taskWorktreeLinks` | non | `[]` | chemins liés par lien symbolique vers les worktrees des sous-agents (dépendances installées), jamais commités |
-| `branchPrefixes` | non | `[]` | préfixes de branche permis (`type/sujet-court`) |
+| `branchPrefixes` | non | `["feat", "fix", "chore", "docs", "refactor"]` | préfixes de branche permis (`type/sujet-court`) |
 | `language` | non | `fr` | langue des textes ; seul `fr` existe |
 
-Les cinq colonnes doivent être distinctes. Toute autre clé de `commands` doit être une chaîne.
+Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. Toute autre clé de `commands` doit être une chaîne.
 
 ### Commandes du projet
 
-`deliver-run <nom> [arguments…]` lance `bash -c "<commande>" deliver <arguments…>` à la racine du worktree courant : `$1`, `$2`… sont lisibles dans la commande, et le code de sortie est rendu tel quel. Une commande facultative absente donne « commande <nom> non configurée » et le code 3, compris comme « rien à faire ».
+`deliver-run <nom> [arguments…]` lance `bash -c "<commande>" deliver <arguments…>` à la racine du worktree courant : `$1`, `$2`… sont lisibles dans la commande, et le code de sortie est rendu tel quel. Une commande facultative absente donne « commande <nom> non configurée » et le code 78 (EX_CONFIG), compris comme « rien à faire ».
 
 Deux variables sont exportées vers la commande :
 
@@ -116,7 +127,9 @@ Un script du dépôt cible s'appelle de préférence par `"$DELIVER_ROOT/scripts
 | `e2e` | `/deliver:manual` | étape 7, si un parcours change |
 | `testUrls` | `/deliver:manual` | rapport final, chemins touchés en arguments |
 | `reviewUrl` | `deliver-tick` | à chaque passage, pour chaque worktree en revue (première ligne de la sortie ; rien si elle échoue) |
-| `teardown` | `deliver-clean` | avant la suppression d'un worktree, lancée dans ce worktree avec son chemin en `$1` ; un échec garde le worktree |
+| `teardown` | `deliver-clean` | avant la suppression d'un worktree, lancée dans ce worktree avec son chemin en `$1` ; un échec garde le worktree, avec la dernière ligne non vide de sa sortie d'erreur pour raison |
+
+`reviewUrl` et `teardown`, lancées par la boucle, prennent la commande du `.claude/deliver.json` du dépôt principal (s'il existe et sauf `DELIVER_CONFIG` imposé), pas celle de la branche du worktree, qui peut être plus ancienne.
 
 ## Exécutables
 
@@ -149,17 +162,18 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
       "Bash(deliver-clean)",
       "Bash(deliver-progress *)",
       "Bash(deliver-board *)",
-      "Bash(gh project *)",
-      "Bash(gh issue *)",
+      "Bash(gh issue view *)",
+      "Bash(gh issue comment *)",
+      "Bash(gh issue list *)",
       "Bash(gh pr create *)",
       "Bash(gh pr view *)",
       "Bash(gh pr list *)",
       "Bash(claude agents *)",
-      "Bash(claude --bg *)",
-      "Bash(claude stop *)"
+      "Bash(claude --version)"
     ],
     "deny": [
       "Bash(git push --force *)",
+      "Bash(git push -f *)",
       "Bash(git reset --hard *)",
       "Bash(git clean *)",
       "Bash(gh pr merge *)"
@@ -168,7 +182,9 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
 }
 ```
 
-`/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé ou de suppression de branche distante, `git reset --hard`, `git clean -f` et `gh pr merge`.
+Seules les commandes que les sessions lancent elles-mêmes y figurent : les appels à `gh project`, `gh api graphql`, `claude --bg` ou `claude stop` passent par les exécutables du plugin, déjà autorisés. Pas de `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)` : ils ouvriraient l'édition ou la suppression d'issues et de projets, ou toute l'API.
+
+`/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé, miroir ou de suppression de branche distante (abréviations et grappes d'options courtes comprises, `-fu` par exemple), `git reset --hard` et ses abréviations, `git clean -f` ou `--force`, et `gh pr merge`, même avec des options entre `pr` et `merge`.
 
 ## État
 

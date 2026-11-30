@@ -21,7 +21,7 @@ test_no_file_names_the_original_project() {
     local pattern file hits=""
     pattern=$(forbidden_pattern)
     while read -r file; do
-        [ -n "$file" ] && [ -f "$PLUGIN_DIR/$file" ] || continue
+        [[ -n "$file" && -f "$PLUGIN_DIR/$file" ]] || continue
         if grep -qiE -- "$pattern" "$PLUGIN_DIR/$file"; then
             hits="$hits $file:$(grep -niE -- "$pattern" "$PLUGIN_DIR/$file" | head -n 1 | cut -d: -f1)"
         fi

@@ -36,11 +36,13 @@ Les cinq rôles, chacun associé à une option du champ de statut, toutes distin
 - `inReview` : posé quand la PR est prête ;
 - `done` : posé par GitHub à la fusion de la PR ou à la fermeture de l'issue, déclenche le ménage du worktree.
 
+Ni le champ ni une colonne retenus ne peuvent contenir de guillemet droit (`"`) : `deliver-config check` les refuse ; une option existante qui en contient se renomme dans le board, ou une autre se crée.
+
 Pour chaque rôle, proposer l'option existante dont le nom correspond le mieux (rejoué : la valeur actuelle de `statuses`), les autres options, ou une nouvelle option à créer. Les options à créer se créent en une fois, après accord : `deliver-board add-options <owner> <numéro> <champ> <nom>…`. Expliquer avant l'accord que les options existantes sont conservées avec leur identifiant, et que les cartes du board gardent leur statut.
 
 ## 4. Commandes et conventions
 
-Détecter dans le dépôt comment il se construit, se teste et se lance : README, CONTRIBUTING, AGENTS.md ou CLAUDE.md, Makefile, scripts de `package.json`, `composer.json`, autres lanceurs de tâches (justfile, Taskfile, scripts de `bin/` ou `scripts/`), fichiers de CI. Proposer une valeur pour chaque clé ; rejoué, la valeur actuelle est le défaut. Chaque commande est une ligne de shell lancée par `deliver-run <nom> [arguments…]` à la racine du worktree courant (`$1`, `$2`… y lisent les arguments), avec `DELIVER_ROOT` (racine du dépôt principal) et `DELIVER_WORKTREE` (racine du worktree courant) dans l'environnement ; une commande facultative absente rend le code 3, compris comme « rien à faire ». Un script du dépôt s'appelle de préférence par `"$DELIVER_ROOT"/…` : un worktree parti d'une branche plus ancienne, qui ne l'a pas encore, le trouve quand même.
+Détecter dans le dépôt comment il se construit, se teste et se lance : README, CONTRIBUTING, AGENTS.md ou CLAUDE.md, Makefile, scripts de `package.json`, `composer.json`, autres lanceurs de tâches (justfile, Taskfile, scripts de `bin/` ou `scripts/`), fichiers de CI. Proposer une valeur pour chaque clé ; rejoué, la valeur actuelle est le défaut. Chaque commande est une ligne de shell lancée par `deliver-run <nom> [arguments…]` à la racine du worktree courant (`$1`, `$2`… y lisent les arguments), avec `DELIVER_ROOT` (racine du dépôt principal) et `DELIVER_WORKTREE` (racine du worktree courant) dans l'environnement ; une commande facultative absente rend le code 78 (EX_CONFIG), compris comme « rien à faire ». Un script du dépôt s'appelle de préférence par `"$DELIVER_ROOT"/…` : un worktree parti d'une branche plus ancienne, qui ne l'a pas encore, le trouve quand même.
 
 Expliquer chaque commande avec son appelant et ses arguments :
 
@@ -70,7 +72,7 @@ Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `bo
 Proposer d'ajouter à `permissions.allow` :
 
 - `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-tick *)`, `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-board *)` ;
-- `Bash(gh project *)`, `Bash(gh issue *)`, `Bash(gh pr create *)`, `Bash(gh pr view *)`, `Bash(gh pr list *)` ;
+- `Bash(gh issue view *)`, `Bash(gh issue comment *)`, `Bash(gh issue list *)`, `Bash(gh pr create *)`, `Bash(gh pr view *)`, `Bash(gh pr list *)` : seulement ce que les sessions lancent elles-mêmes ; jamais `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)`, trop larges (les appels au board passent par les exécutables `deliver-*`) ;
 - `Bash(claude agents *)`, `Bash(claude --version)` ;
 - si l'utilisateur le veut, les exécutables qu'appellent les commandes du projet (`Bash(<outil> *)`).
 

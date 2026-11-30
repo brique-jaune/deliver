@@ -44,7 +44,7 @@ L'état d'une livraison est la valeur du champ de statut (`board.statusField`) d
 
 ## Tri à chaque passage
 
-`deliver-tick` lit les issues ouvertes du dépôt dans le board (`gh project item-list --query "is:issue is:open repo:…"`) et les sessions (`claude agents --json`). Une session compte pour une issue si son `cwd` est dans le worktree `deliver-<N>` ou si elle s'appelle `deliver #N`, qu'elle soit interactive ou en arrière-plan : une livraison lancée à la main n'est jamais doublée.
+`deliver-tick` lit les issues ouvertes du dépôt dans le board et les sessions (`claude agents --json`). Une session compte pour une issue si son `cwd` est dans le worktree `deliver-<N>` ou si elle s'appelle `deliver #N`, qu'elle soit interactive ou en arrière-plan : une livraison lancée à la main n'est jamais doublée.
 
 - `needsHuman` : ignorée (le compte rendu dit « en pause », avec la session s'il y en a une).
 - `inProgress` sans worktree `deliver-<N>` ni session : le travail d'un humain, ignoré.
@@ -53,6 +53,8 @@ L'état d'une livraison est la valeur du champ de statut (`board.statusField`) d
 - `ready` : à lancer, nouvelle livraison si le worktree n'existe pas, reprise sinon, dans la limite du plafond, plus petit numéro d'issue d'abord ; l'issue passe en `inProgress`.
 - Une session en pause reste ouverte (`claude agents` la liste, en `blocked` ou `done`) : quand son issue revient en `ready`, si elle tourne en arrière-plan et n'est pas `busy`, la boucle l'arrête et reprend la même conversation (`claude --bg --resume <sessionId>` dans le worktree) au lieu d'en ouvrir une nouvelle ; elle occupe déjà sa place sous le plafond. Une session interactive ou `busy` n'est jamais arrêtée pour une reprise.
 - Toute autre colonne : ignorée. Une session en arrière-plan finie (`state: done`) dont l'issue n'est ni `inProgress` ni `ready` est arrêtée (`claude stop`), ce qui libère sa place.
+
+Lecture du board : `gh api graphql --paginate` sur `repositoryOwner(login:)` (organisation ou utilisateur, par le fragment `ProjectV2Owner`), `projectV2(number:)`, `items(query:)` par pages de 100, avec pour chaque élément le numéro et le dépôt de l'issue et la valeur du champ de statut par `fieldValueByName(name: board.statusField)`. Pas de `gh project item-list` : il nomme les champs d'après leur nom en camelCase (`status` pour `Status`), ce qui casse sur un champ personnalisé ou non ASCII. Les filtres restent côté serveur : `is:issue is:open repo:<dépôt>` pour le tri, `is:issue repo:<dépôt> "<champ>":"<colonne done>"` pour le ménage, champ et colonne entre guillemets (la configuration refuse un `"` dans ces noms) ; la colonne est revérifiée ensuite dans la réponse. Une erreur de `gh`, une page sans liste d'éléments ou un propriétaire introuvable font échouer la lecture, et le passage s'arrête sans rien changer.
 
 Plafond : `loop.maxParallel` livraisons actives, c'est-à-dire des worktrees `deliver-*` avec une session, qu'elle vienne de la boucle ou d'une livraison manuelle. Le dépôt principal ne compte pas.
 
@@ -66,12 +68,14 @@ Une session en arrière-plan, pas `busy`, dont la transcription et celles de ses
 
 À la fin de chaque passage, et seul par `deliver-clean` :
 
-- un worktree `deliver-<N>` dont l'issue est dans la colonne `done` (`gh project item-list --query "is:issue repo:… status:<done>"`), ou un worktree `deliver-<sujet>` sans numéro d'issue dont la PR est fusionnée ou fermée,
+- un worktree `deliver-<N>` dont l'issue est dans la colonne `done` (lecture du board ci-dessus), ou un worktree `deliver-<sujet>` sans numéro d'issue dont la PR est fusionnée ou fermée,
 - sans session,
 - sans changement non commité,
 - sans commit non poussé, sauf si le dernier commit est celui de la PR,
 
-voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa branche locale supprimés. Un échec de `teardown` garde le worktree ; une commande absente (code 3) n'empêche pas la suppression. Un worktree gardé est signalé dans le compte rendu.
+voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa branche locale supprimés. Un échec de `teardown` garde le worktree, signalé avec la dernière ligne non vide de sa sortie d'erreur (« gardé <nom> : teardown en échec (<raison>) ») ; une commande absente (code 78) n'empêche pas la suppression, un code 3 rendu par une commande configurée est un échec comme un autre. Un worktree gardé est signalé dans le compte rendu.
+
+`teardown` et `reviewUrl`, lancées par la boucle, lisent la configuration du dépôt principal (`DELIVER_CONFIG` posé sur son `.claude/deliver.json` s'il existe, sauf si `DELIVER_CONFIG` est déjà imposé) : le fichier versionné de la branche d'un worktree peut être plus ancien.
 
 ## Verrou
 
@@ -81,7 +85,7 @@ voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa
 
 `.claude/deliver.json` est lu par `jq` depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal ; `DELIVER_CONFIG` l'impose. `deliver-config check` valide le fichier (règles et défauts dans `README.md`) ; tous les exécutables qui lisent le board le valident d'abord et renvoient vers `/deliver:setup` en cas d'erreur.
 
-Les commandes du projet passent par `deliver-run`, lancé à la racine du worktree courant, avec `DELIVER_ROOT` et `DELIVER_WORKTREE` exportés ; une commande facultative absente rend le code 3, que les skills et `deliver-clean` comprennent comme « rien à faire ».
+Les commandes du projet passent par `deliver-run`, lancé à la racine du worktree courant, avec `DELIVER_ROOT` et `DELIVER_WORKTREE` exportés ; une commande facultative absente rend le code 78 (EX_CONFIG, choisi pour ne pas se confondre avec le code d'une commande configurée), que les skills et `deliver-clean` comprennent comme « rien à faire ».
 
 ## `/deliver:setup`
 
@@ -94,7 +98,7 @@ Les commandes du projet passent par `deliver-run`, lancé à la racine du worktr
 
 ## Hook
 
-`hooks/guard.sh` (PreToolUse, Bash) ne s'applique que si la racine Git du `cwd` de l'appel est un worktree `…/.claude/worktrees/deliver-*`. Il y refuse (code 2) le push forcé ou la suppression de branche distante, `git reset --hard`, `git clean -f` et `gh pr merge`. Hors d'un tel worktree, rien n'est bloqué.
+`hooks/guard.sh` (PreToolUse, Bash) ne s'applique que si la racine Git du `cwd` de l'appel est un worktree `…/.claude/worktrees/deliver-*`. Il y refuse (code 2) le push forcé, miroir ou qui supprime une branche distante (toute grappe d'options courtes qui contient `f` ou `d`, `--force*`, `--mirror`, `--delete`, `--prune` et leurs abréviations, refspec `+…` ou `:…`), `git reset --hard` (et `--h`, `--ha`, `--har`), `git clean -f` (grappe qui contient `f`, `--force` et ses abréviations) et `gh pr merge`, options entre `pr` et `merge` comprises (`gh pr --repo a/b merge 5`). Hors d'un tel worktree, rien n'est bloqué.
 
 ## Tests
 

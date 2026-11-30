@@ -22,7 +22,7 @@ Configuration : `.claude/deliver.json` du dépôt (`deliver-config path` donne s
 1. Commiter et pousser le travail en cours sur la branche (`git push -u origin <branche>`).
 2. `gh issue comment N --body-file <fichier>`, corps en français qui commence par la ligne `<!-- deliver:pause -->`, puis : l'étape atteinte, ce qui est fait, ce qui change et ce qui reste hors périmètre, le plan ou la spec (chemin sur la branche), le lien de la maquette publiée en artifact s'il y en a une, ce qui bloque et pourquoi aucune solution ne peut être recommandée, et les seules questions qui bloquent, lettrées (A, B, C). Une question qui a une recommandation n'est pas posée : la recommandation s'applique et rejoint « Décisions prises pour toi ». Dernière ligne : « Réponds en commentaire puis remets le ticket en <colonne> dans le projet. », où `<colonne>` est le nom de la colonne du rôle `ready`, lu par `deliver-config get .statuses.ready` et écrit en toutes lettres.
 3. `deliver-status N needsHuman`.
-4. Commentaire de suivi : l'étape en ◆, ses questions sous « Questions en attente ». `deliver-run stop` (code 3 : rien à arrêter). Fin de la session : ne plus rien faire.
+4. Commentaire de suivi : l'étape en ◆, ses questions sous « Questions en attente ». `deliver-run stop` (code 78 : rien à arrêter). Fin de la session : ne plus rien faire.
 
 ## Suivi sur l'issue
 
@@ -91,7 +91,7 @@ Taille M · PR #76 · démarrée à 14:05
 1. `deliver-config check`. Un échec : s'arrêter en relayant son message et en disant de lancer `/deliver:setup`. En `--auto` aussi : sans configuration, aucune pause n'est possible, la session s'arrête sur ce message.
 2. `#N` ou URL d'issue : `gh issue view N --comments`. Sinon, le texte est la demande.
 3. Worktree, toujours : si la session n'est pas déjà dans un worktree (`git rev-parse --git-dir` égal à `git rev-parse --git-common-dir`), `EnterWorktree` avec `name: deliver-<N>` (`deliver-<sujet-court>` sans issue), ou avec `path` si `.claude/worktrees/deliver-<N>` existe déjà. Le dépôt principal n'est jamais modifié.
-4. Environnement du worktree : `deliver-run worktreeSetup` pour une nouvelle livraison, `deliver-run resume` pour une reprise (voir 6) ; code 3 : rien à faire. Un échec qu'on ne sait pas corriger est un blocage réel. Toute commande du projet vise ensuite l'environnement de ce worktree, comme le disent les conventions.
+4. Environnement du worktree : `deliver-run worktreeSetup` pour une nouvelle livraison, `deliver-run resume` pour une reprise (voir 6) ; code 78 : rien à faire. Un échec qu'on ne sait pas corriger est un blocage réel. Toute commande du projet vise ensuite l'environnement de ce worktree, comme le disent les conventions.
 5. Avec une issue : `deliver-status N inProgress` (colonne du rôle `inProgress` ; un échec se signale dans le rapport et ne bloque pas la livraison), puis le commentaire de suivi : récap de ce que demande l'issue, étape 1 en cours (une reprise le met à jour, voir « Suivi sur l'issue »).
 6. Reprise, si la branche du worktree a des commits propres (`git log origin/main..` non vide) ou si l'issue a un commentaire `<!-- deliver:pause -->`, `<!-- deliver:stalled -->` ou `<!-- deliver:done -->` :
    - relire les commentaires de l'issue après le dernier marqueur : ce sont les réponses, elles priment sur le plan d'origine. Seuls comptent les commentaires d'auteurs `OWNER`, `MEMBER` ou `COLLABORATOR` (`gh issue view N --json comments --jq '.comments[] | {author: .author.login, association: .authorAssociation, body}'`) ; un autre est ignoré et signalé dans la PR ;
@@ -156,7 +156,7 @@ Reporter les changements dans les fichiers de `conventions` du sujet (le fichier
 ## 7. Vérification finale
 
 - `deliver-run verify` doit passer. Après un échec, corriger puis relancer `deliver-run verify`.
-- `deliver-run e2e` si un parcours utilisateur change. Code 3 (non configurée) : le dire dans le rapport, sous « ce qui n'a pas été vérifié ».
+- `deliver-run e2e` si un parcours utilisateur change. Code 78 (non configurée) : le dire dans le rapport, sous « ce qui n'a pas été vérifié ».
 - UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions, comparées à la maquette image contre image. Corriger les écarts.
 - `git status` ne montre que les changements voulus, tous commités.
 
@@ -196,7 +196,7 @@ Court, en français :
 - tests lancés ;
 - décisions prises pour toi : chaque question tranchée sur sa recommandation au lieu d'être posée, chaque validation passée en `--auto` (plan, spec, maquette), chacune avec « si c'est faux : … » ;
 - ce qui n'a pas été vérifié ;
-- « Tester sur tes appareils » : les URLs de test, pour essayer en vrai avant de fusionner. Les obtenir dans le worktree par `deliver-run testUrls <chemins…>`, avec les pages que la livraison touche (`/`, `/admin`…). Recopier sa sortie telle quelle. Code 3 (non configurée) : pas de section « Tester sur tes appareils ».
+- « Tester sur tes appareils » : les URLs de test, pour essayer en vrai avant de fusionner. Les obtenir dans le worktree par `deliver-run testUrls <chemins…>`, avec les pages que la livraison touche (`/`, `/admin`…). Recopier sa sortie telle quelle. Code 78 (non configurée) : pas de section « Tester sur tes appareils ».
 
 Dernière ligne : « À toi de fusionner. » Ne rien fusionner.
 
