@@ -105,7 +105,7 @@ Taille M · PR #76 · démarrée à 14:05
 
 Lire les fichiers listés par `deliver-config get '.conventions[]'` qui concernent le sujet (un dossier : les fichiers du sujet qu'il contient), la spec fonctionnelle si une règle métier change, et le code concerné. Classer :
 
-- **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de sous-agent, pas de validation.
+- **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de validation, et pas de sous-agent pour le code (les relectures à contexte neuf des étapes 5 et 7 s'appliquent quand même).
 - **M** : plusieurs parties (serveur et client, par exemple), ou nouveau contrat : route, schéma de données, migration, événement. Plan de 2 ou 3 étapes, écrit dans la conversation. Sous-agents seulement si deux pistes sont vraiment indépendantes.
 - **L** : nouveau mode, nouveau domaine, refonte. Spec dans `docs/superpowers/specs/AAAA-MM-JJ-sujet-design.md` et plan dans `docs/superpowers/plans/AAAA-MM-JJ-sujet.md`, commités avant le code. Exécution par sous-agents.
 
@@ -145,8 +145,12 @@ Tout ce qui ne dépend pas d'un autre résultat part dans **le même message** :
 
 ## 5. Relecture
 
-- Une seule relecture de toute la branche contre `origin/main` : skill `code-review` au niveau `high`.
-- Corriger tous les points, mineurs compris, sans demander. Un point écarté l'est avec sa raison, reportée dans la PR.
+La session a écrit le code : elle ne le relit pas elle-même, son contexte (plan, arbitrages, justifications) l'ancrerait sur ses propres choix. La relecture part dans un sous-agent à contexte neuf, à toutes les tailles.
+
+- Une seule relecture de toute la branche contre `origin/main`, par un sous-agent lancé pour l'occasion.
+- Son brief ne donne que la matière brute : le numéro de l'issue (ou la demande d'origine, telle quelle), la commande `git diff origin/main...HEAD` à lancer dans le worktree, les chemins de la spec ou du plan s'il y en a, les fichiers de `conventions` du sujet. Jamais de résumé de ce qui a été fait, de justification d'un choix ni d'avis sur ce qui serait solide ou fragile : le reviewer se fait son idée seul, depuis le code.
+- Mission du reviewer : lancer le skill `code-review` au niveau `high` sur la branche contre `origin/main`, puis compléter avec ce que ce skill ne voit pas seul, les écarts à l'issue, à la spec et aux conventions. Si le skill ne peut pas tourner (indisponible, échec), il fait la même relecture lui-même : bugs, écarts, cas oubliés, tests manquants, et le signale dans son retour. Lecture seule : il ne modifie rien, ne commite pas, ne pousse pas, et le skill ne corrige rien (ni `--fix` ni `--comment`). Il rend une liste de points, chacun avec sa criticité (majeur, mineur), `fichier:ligne`, le défaut et un scénario concret qui le déclenche.
+- La session principale corrige tous les points, mineurs compris, sans demander. Un point écarté l'est avec sa raison, reportée dans la PR.
 - Après les corrections, seulement les tests touchés.
 
 ## 6. Documentation
@@ -157,7 +161,7 @@ Reporter les changements dans les fichiers de `conventions` du sujet (le fichier
 
 - `deliver-run verify` doit passer. Après un échec, corriger puis relancer `deliver-run verify`.
 - `deliver-run e2e` si un parcours utilisateur change. Code 78 (non configurée) : le dire dans le rapport, sous « ce qui n'a pas été vérifié ».
-- UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions, comparées à la maquette image contre image. Corriger les écarts.
+- UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions. La comparaison ne se fait pas dans la session, qui a conçu la maquette et écrit le code : elle part dans un sous-agent à contexte neuf. Son brief ne donne que les chemins des captures des vraies pages, ceux des captures validées de la maquette (sans maquette, en taille S : l'issue ou la demande d'origine, qui dit le résultat attendu) et les fichiers de conventions de design du projet, sans rien dire du code ni des choix faits. Il compare image contre image, en lecture seule, et rend la liste des écarts (page, taille, ce qui diffère). La session corrige, refait les captures et relance un nouveau sous-agent, jusqu'à ce qu'il n'en signale plus ; un écart gardé exprès va dans la PR avec sa raison.
 - `git status` ne montre que les changements voulus, tous commités.
 
 ## 8. PR
