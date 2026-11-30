@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(deliver-config *)",
+      "Bash(deliver-run *)",
+      "Bash(deliver-tick *)",
+      "Bash(deliver-status *)",
+      "Bash(deliver-clean *)",
+      "Bash(deliver-progress *)",
+      "Bash(deliver-board *)",
+      "Bash(gh issue view *)",
+      "Bash(gh issue comment *)",
+      "Bash(gh issue list *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr list *)",
+      "Bash(claude agents *)",
+      "Bash(claude --version)"
+    ],
+    "deny": [
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(gh pr merge *)"
+    ]
+  }
+}
