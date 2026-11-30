@@ -73,7 +73,7 @@ Une session en arrière-plan, pas `busy`, dont la transcription et celles de ses
 - sans changement non commité,
 - sans commit non poussé, sauf si le dernier commit est celui de la PR,
 
-voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa branche locale supprimés. Un échec de `teardown` garde le worktree, signalé avec la dernière ligne non vide de sa sortie d'erreur (« gardé <nom> : teardown en échec (<raison>) ») ; une commande absente (code 78) n'empêche pas la suppression, un code 3 rendu par une commande configurée est un échec comme un autre. Un worktree gardé est signalé dans le compte rendu.
+voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa branche locale supprimés. Un échec de `teardown` garde le worktree, signalé avec la dernière ligne non vide de sa sortie d'erreur (« gardé <nom> : teardown en échec (<raison>) ») ; une commande absente (code 78) n'empêche pas la suppression, un code 3 rendu par une commande configurée est un échec comme un autre. Un worktree gardé est signalé dans le compte rendu. Chaque passage signale aussi un dossier `.claude/worktrees/deliver-*` absent de `git worktree list` (« orphelin <nom> : à supprimer à la main »), sans y toucher.
 
 `teardown` et `reviewUrl`, lancées par la boucle, lisent la configuration du dépôt principal (`DELIVER_CONFIG` posé sur son `.claude/deliver.json` s'il existe, sauf si `DELIVER_CONFIG` est déjà imposé) : le fichier versionné de la branche d'un worktree peut être plus ancien.
 

@@ -135,6 +135,24 @@ test_invalid_config_removes_nothing() {
     assert_kept "$worktree"
 }
 
+test_orphan_directory_is_reported_and_kept() {
+    local orphan output
+    orphan="$SANDBOX/main/.claude/worktrees/deliver-79"
+    mkdir -p "$orphan"
+    output=$("$CLEAN")
+    assert_contains "$output" "orphelin deliver-79 : à supprimer à la main" "compte rendu"
+    assert_not_contains "$(stub_log)" "teardown" "aucun teardown"
+    [ -d "$orphan" ] || fail "orphelin supprimé"
+}
+
+test_registered_worktree_is_not_reported_as_orphan() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    done_issues 12
+    output=$("$CLEAN")
+    assert_not_contains "$output" "orphelin" "aucun orphelin"
+}
+
 test_in_review_worktree_with_merged_pr_is_kept() {
     local worktree
     worktree=$(add_worktree deliver-68)
