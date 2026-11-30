@@ -25,7 +25,7 @@ setup_repo() {
     export AUTO_DELIVER_PROJECTS_DIR="$SANDBOX/projects"
     export STUB_DIR="$SANDBOX/stubs"
     export STUB_LOG="$SANDBOX/stub.log"
-    unset DELIVER_CONFIG AUTO_DELIVER_LOCK_HELD AUTO_DELIVER_MAX AUTO_DELIVER_STALL_MINUTES
+    unset DELIVER_CONFIG AUTO_DELIVER_LOCK_HELD AUTO_DELIVER_MAX AUTO_DELIVER_STALL_MINUTES JIRA_API_TOKEN JIRA_EMAIL
     CONFIG="$SANDBOX/main/.claude/deliver.json"
     write_config
     : > "$STUB_LOG"
@@ -62,6 +62,24 @@ config_set() {
     local updated
     updated=$(jq "$1" "$CONFIG") || return 1
     printf '%s\n' "$updated" > "$CONFIG"
+}
+
+jira_config() {
+    config_set '.tracker = "jira" | .board = {site: "https://acme.atlassian.net", project: "PROJ", number: 12}'
+    export JIRA_API_TOKEN=secret-token JIRA_EMAIL=bot@example.test
+}
+
+# jira_issues_page KEY=Status… : one page of the agile board issue search.
+jira_issues_page() {
+    local issues=() entry
+    for entry in "$@"; do
+        issues+=("$(printf '{"key":"%s","fields":{"status":{"name":"%s"}}}' "${entry%%=*}" "${entry#*=}")")
+    done
+    printf '{"startAt":0,"maxResults":100,"total":%s,"issues":[%s]}' "${#issues[@]}" "$(IFS=,; echo "${issues[*]}")"
+}
+
+jira_stub_issues() {
+    stub_output curl.GET.rest-agile-1.0-board-12-issue "$(jira_issues_page "$@")"
 }
 
 custom_columns() {

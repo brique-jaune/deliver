@@ -56,4 +56,38 @@ test_gh_failure_exits_non_zero() {
     assert_contains "$output" "#68" "message"
 }
 
+test_jira_first_update_creates_the_progress_comment() {
+    local output
+    jira_config
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment '{"startAt":0,"maxResults":100,"total":1,"comments":[{"id":"10","body":"autre"}]}'
+    output=$("$PROGRESS" PROJ-12 "$(body_file '### Suivi de la livraison')")
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/comment" "recherche"
+    assert_contains "$(stub_log)" "-X POST" "création"
+    assert_contains "$(stub_log)" 'stdin curl {"body":"<!-- deliver:progress -->\n### Suivi de la livraison' "corps"
+    assert_not_contains "$(stub_log)" "-X PUT" "aucune modification"
+    assert_contains "$output" "suivi de PROJ-12" "compte rendu"
+}
+
+test_jira_later_update_edits_the_last_progress_comment() {
+    jira_config
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment.1 '{"startAt":0,"maxResults":2,"total":3,"comments":[{"id":"10","body":"<!-- deliver:progress -->\nancien"},{"id":"11","body":"autre"}]}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment.2 '{"startAt":2,"maxResults":2,"total":3,"comments":[{"id":"12","body":"<!-- deliver:progress -->\nrécent"}]}'
+    "$PROGRESS" PROJ-12 "$(body_file '### Suivi')" > /dev/null
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$(stub_log)" "--data-urlencode startAt=2" "deuxième page"
+    assert_contains "$(stub_log)" "-X PUT" "modification"
+    assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/comment/12" "dernier commentaire de suivi"
+    assert_not_contains "$(stub_log)" "-X POST" "aucune création"
+}
+
+test_jira_failure_exits_non_zero() {
+    local output
+    jira_config
+    stub_exit curl.GET.rest-api-2-issue-PROJ-12-comment 22
+    output=$("$PROGRESS" PROJ-12 "$(body_file x)" 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "suivi de PROJ-12 non écrit" "message"
+}
+
 run_tests

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+usage() {
+    cat >&2 <<'USAGE'
+usage : deliver-issue view <ticket>
+        deliver-issue comment <ticket> <fichier du corps>
+USAGE
+    exit 1
+}
+
+command="${1:-}"
+case "$command" in
+    view) [ "$#" -eq 2 ] || usage ;;
+    comment) [ "$#" -eq 3 ] || usage ;;
+    *) usage ;;
+esac
+load_config || exit 1
+id="$2"
+if ! issue_id_valid "$id"; then
+    echo "ticket invalide : $id" >&2
+    exit 1
+fi
+
+if [ "$command" = view ]; then
+    if ! issue_view "$id"; then
+        echo "ticket $(issue_ref "$id") illisible ($SCOPE_HINT)." >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+file="$3"
+if [ ! -r "$file" ]; then
+    echo "fichier illisible : $file" >&2
+    exit 1
+fi
+if ! issue_comment "$id" "$(cat "$file")"; then
+    echo "commentaire sur $(issue_ref "$id") non écrit ($SCOPE_HINT)." >&2
+    exit 1
+fi
+echo "commentaire écrit sur $(issue_ref "$id")"

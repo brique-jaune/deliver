@@ -127,4 +127,109 @@ test_check_reports_unreadable_project() {
     assert_contains "$output" "gh auth refresh -s project" "piste"
 }
 
+jira_transitions() {
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-transitions '{"transitions":[{"id":"21","name":"Start","to":{"name":"In progress"}},{"id":"31","name":"Review","to":{"name":"In review"}}]}'
+}
+
+jira_board_config() {
+    stub_output curl.GET.rest-agile-1.0-board-12-configuration '{"id":12,"columnConfig":{"columns":[{"name":"To do","statuses":[{"id":"1"}]},{"name":"Doing","statuses":[{"id":"2"},{"id":"3"}]},{"name":"Review","statuses":[{"id":"4"}]},{"name":"Done","statuses":[{"id":"5"}]}]}}'
+}
+
+jira_statuses() {
+    stub_output curl.GET.rest-api-2-status "[{\"id\":\"1\",\"name\":\"Ready\"},{\"id\":\"2\",\"name\":\"In progress\"},{\"id\":\"3\",\"name\":\"Needs human\"},{\"id\":\"4\",\"name\":\"In review\"},{\"id\":\"5\",\"name\":\"${1:-Done}\"},{\"id\":\"9\",\"name\":\"Elsewhere\"}]"
+}
+
+test_jira_status_is_set_by_transition() {
+    local output
+    jira_config
+    jira_transitions
+    output=$("$STATUS" PROJ-12 inReview)
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$(stub_log)" "curl -sS --fail-with-body -X GET" "lecture des transitions"
+    assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/transitions" "adresse"
+    assert_contains "$(stub_log)" "-X POST" "transition"
+    assert_contains "$(stub_log)" 'stdin curl {"transition":{"id":"31"}}' "transition choisie"
+    assert_not_contains "$(stub_log)" "secret-token" "jeton jamais en argument"
+    assert_not_contains "$(stub_log)" "gh " "aucun appel à gh"
+    assert_eq "PROJ-12 : In review" "$output" "compte rendu"
+}
+
+test_jira_status_already_set_needs_no_transition() {
+    local output
+    jira_config
+    jira_transitions
+    stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"status":{"name":"Needs human"}}}'
+    output=$("$STATUS" PROJ-12 needsHuman)
+    assert_eq "0" "$?" "code de sortie"
+    assert_not_contains "$(stub_log)" "-X POST" "aucune transition"
+}
+
+test_jira_status_without_transition_fails() {
+    local output
+    jira_config
+    jira_transitions
+    stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"status":{"name":"Ready"}}}'
+    output=$("$STATUS" PROJ-12 needsHuman 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "JIRA_API_TOKEN" "piste"
+}
+
+test_jira_ids_of_other_projects_are_refused() {
+    local id output
+    jira_config
+    for id in 68 OTHER-12 proj-12 PROJ-; do
+        output=$("$STATUS" "$id" ready 2>&1)
+        assert_eq "1" "$?" "code de sortie de $id"
+    done
+    assert_eq "" "$(stub_log)" "aucun appel"
+}
+
+test_jira_without_token_fails() {
+    local output
+    jira_config
+    unset JIRA_API_TOKEN
+    output=$("$STATUS" PROJ-12 ready 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "JIRA_API_TOKEN absent" "message"
+    assert_eq "" "$(stub_log)" "aucun appel"
+}
+
+test_jira_bearer_token_without_email() {
+    jira_config
+    unset JIRA_EMAIL
+    jira_transitions
+    "$STATUS" PROJ-12 inProgress > /dev/null 2>&1
+    assert_eq "0" "$?" "code de sortie"
+}
+
+test_jira_check_accepts_a_complete_board() {
+    local output
+    jira_config
+    jira_board_config
+    jira_statuses
+    output=$("$STATUS" --check 2>&1)
+    assert_eq "0" "$?" "code de sortie : $output"
+    assert_contains "$output" "board 12 du projet JIRA PROJ" "compte rendu"
+}
+
+test_jira_check_names_statuses_missing_from_the_board() {
+    local output
+    jira_config
+    jira_board_config
+    jira_statuses Closed
+    output=$("$STATUS" --check 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "« Done »" "statut absent"
+    assert_not_contains "$output" "« Ready »" "statut présent"
+}
+
+test_jira_check_reports_unreadable_board() {
+    local output
+    jira_config
+    stub_exit curl.GET.rest-agile-1.0-board-12-configuration 22
+    output=$("$STATUS" --check 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "board 12 du projet JIRA PROJ illisible" "message"
+}
+
 run_tests

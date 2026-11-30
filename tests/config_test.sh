@@ -58,6 +58,45 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.language = 1' "language"
 }
 
+test_tracker_defaults_to_github() {
+    assert_eq "github" "$("$CONFIG_BIN" get .tracker)" "tracker"
+}
+
+test_jira_config_passes() {
+    local output
+    jira_config
+    config_set '.assignee = "@me"'
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_eq "0" "$?" "code de sortie : $output"
+    assert_eq "jira" "$("$CONFIG_BIN" get .tracker)" "tracker"
+}
+
+test_github_assignee_passes() {
+    config_set '.assignee = "octocat"'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "code de sortie"
+}
+
+test_each_invalid_tracker_value_is_reported() {
+    assert_invalid '.tracker = "gitlab"' "tracker : github ou jira attendu"
+    assert_invalid '.assignee = ""' "assignee"
+    assert_invalid '.assignee = 3' "assignee"
+    assert_invalid '.assignee = "a\"b"' "assignee"
+    assert_invalid '.tracker = "jira" | .board = {project: "PROJ", number: 12}' "board.site"
+    assert_invalid '.tracker = "jira" | .board = {site: "acme.atlassian.net", project: "PROJ", number: 12}' "board.site"
+    assert_invalid '.tracker = "jira" | .board = {site: "https://acme.atlassian.net/", project: "PROJ", number: 12}' "board.site"
+    assert_invalid '.tracker = "jira" | .board = {site: "https://acme.atlassian.net", number: 12}' "board.project"
+    assert_invalid '.tracker = "jira" | .board = {site: "https://acme.atlassian.net", project: "proj", number: 12}' "board.project"
+    assert_invalid '.tracker = "jira" | .board = {site: "https://acme.atlassian.net", project: "PROJ"}' "board.number"
+}
+
+test_jira_board_needs_no_owner() {
+    local output
+    jira_config
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_not_contains "$output" "board.owner" "propriétaire"
+}
+
 test_every_error_has_its_own_line() {
     local output
     config_set '.board.owner = "" | .loop.maxParallel = 0 | del(.commands.verify)'

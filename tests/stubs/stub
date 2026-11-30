@@ -9,28 +9,48 @@ if [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ]; then
 fi
 previous=""
 for arg in "$@"; do
-    if [ "$previous" = "--input" ] && [ "$arg" = "-" ]; then
+    if { [ "$previous" = "--input" ] && [ "$arg" = "-" ]; } || { [ "$previous" = "--data-binary" ] && [ "$arg" = "@-" ]; }; then
         printf 'stdin %s %s\n' "$tool" "$(cat)" >> "$STUB_LOG"
     fi
     previous=$arg
 done
 keys=()
-words=()
-for arg in "$@"; do
-    case "$arg" in
-        -*) break ;;
-    esac
-    words+=("$arg")
-    [ "${#words[@]}" -ge 3 ] && break
-done
-for ((count = ${#words[@]}; count >= 0; count--)); do
-    key=$tool
-    if [ "$count" -gt 0 ]; then
-        joined=$(IFS=-; echo "${words[*]:0:count}")
-        key="$tool.$joined"
-    fi
-    keys+=("$key")
-done
+if [ "$tool" = "curl" ]; then
+    # curl.<method>.<path>: the URL path without site nor query, "/" turned into "-".
+    method=GET
+    path=""
+    previous=""
+    for arg in "$@"; do
+        [ "$previous" = "-X" ] && method=$arg
+        case "$arg" in
+            http://* | https://*)
+                path=${arg#*://}
+                path=${path#*/}
+                path=${path%%\?*}
+                path=${path//\//-}
+                ;;
+        esac
+        previous=$arg
+    done
+    keys+=("curl.$method.$path" "curl.$method" "curl")
+else
+    words=()
+    for arg in "$@"; do
+        case "$arg" in
+            -*) break ;;
+        esac
+        words+=("$arg")
+        [ "${#words[@]}" -ge 3 ] && break
+    done
+    for ((count = ${#words[@]}; count >= 0; count--)); do
+        key=$tool
+        if [ "$count" -gt 0 ]; then
+            joined=$(IFS=-; echo "${words[*]:0:count}")
+            key="$tool.$joined"
+        fi
+        keys+=("$key")
+    done
+fi
 for key in "${keys[@]}"; do
     calls=0
     [ -f "$STUB_DIR/$key.calls" ] && calls=$(cat "$STUB_DIR/$key.calls")
