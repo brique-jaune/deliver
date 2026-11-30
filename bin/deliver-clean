@@ -34,6 +34,16 @@ load_done_numbers() {
     done_loaded=1
 }
 
+report_orphans() {
+    local registered dir
+    registered=$(delivery_worktrees)
+    for dir in "$root"/.claude/worktrees/deliver-*; do
+        [ -d "$dir" ] || continue
+        grep -qxF -- "$dir" <<< "$registered" && continue
+        echo "orphelin $(basename "$dir") : à supprimer à la main"
+    done
+}
+
 teardown_reason=""
 
 teardown() {
@@ -84,3 +94,4 @@ while read -r worktree; do
     git -C "$root" branch -D "$branch" > /dev/null
     echo "supprimé $name ($reason)"
 done <<< "$(delivery_worktrees)"
+report_orphans
