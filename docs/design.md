@@ -102,4 +102,4 @@ Les commandes du projet passent par `deliver-run`, lancé à la racine du worktr
 
 ## Tests
 
-Shell seulement, sans dépendance ajoutée : `gh` et `claude` doublés par un script sur le `PATH` (sortie et code de sortie par clé de sous-commande, séquences d'appels, corps lu sur l'entrée standard), git réel dans un dépôt jetable. Un test vérifie qu'aucun fichier du plugin ne nomme le dépôt d'origine ni son outillage.
+Shell seulement, sans dépendance ajoutée : `gh` et `claude` doublés par un script sur le `PATH` (sortie et code de sortie par clé de sous-commande, séquences d'appels, corps lu sur l'entrée standard), git réel dans un dépôt jetable. Un test vérifie qu'aucun fichier du plugin ne nomme le dépôt d'origine ni son outillage. Seule exception : le `README.md` peut citer le dépôt qui héberge le plugin, en référence entière (`<propriétaire>/deliver`, sans suffixe), pour que ses commandes d'installation se copient telles quelles ; toute autre mention reste interdite, dans le README comme ailleurs.
