@@ -10,7 +10,7 @@ Dans le `.claude/settings.json` du dépôt cible :
 {
   "extraKnownMarketplaces": {
     "deliver": {
-      "source": { "source": "github", "repo": "<propriétaire>/deliver" }
+      "source": { "source": "github", "repo": "brique-jaune/deliver" }
     }
   },
   "enabledPlugins": {
@@ -22,7 +22,7 @@ Dans le `.claude/settings.json` du dépôt cible :
 Et, sur la machine qui fait tourner la boucle, installer aussi le plugin au niveau de l'utilisateur, dans Claude Code (`/plugin install deliver@deliver`, portée « user ») ou en ligne de commande :
 
 ```
-claude plugin marketplace add <propriétaire>/deliver --scope user
+claude plugin marketplace add brique-jaune/deliver --scope user
 claude plugin install deliver@deliver --scope user
 ```
 
