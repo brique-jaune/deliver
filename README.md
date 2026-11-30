@@ -139,7 +139,7 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 |---|---|
 | `deliver-config check \| get <filtre jq> \| path` | valide la configuration (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. »), lit une valeur avec les défauts appliqués, donne le fichier lu |
 | `deliver-run <nom> [arguments…]` | lance une commande du projet |
-| `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, compte rendu d'une ligne par issue, puis ménage |
+| `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), compte rendu d'une ligne par issue, puis ménage |
 | `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur l'issue, en l'ajoutant au board au besoin |
 | `deliver-status --check` | vérifie que le board est lisible et que son champ de statut a les cinq colonnes |
 | `deliver-clean` | ménage des worktrees `deliver-*` terminés |

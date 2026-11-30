@@ -226,3 +226,28 @@ set_status() {
     gh project item-add "$BOARD_NUMBER" --owner "$BOARD_OWNER" --url "$url" > /dev/null 9>&- || return 1
     gh project item-edit "$BOARD_NUMBER" --owner "$BOARD_OWNER" --url "$url" --field "$STATUS_FIELD" --value "$status" > /dev/null 9>&-
 }
+
+# Reads what asks for a touch-up on the open PR of a worktree in review: a
+# conflict with main, and the comments a human posted on the issue or the PR
+# since the last delivery report. Prints "<conflict> <comments>" (conflict: 1 or
+# 0), nothing when the branch has no open PR, and fails when GitHub cannot be read.
+REVIEW_ACTIVITY_FILTER='
+def human: (.authorAssociation as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+    and ((.body // "") | test("^\\s*<!-- deliver:") | not);
+.pr as $pr | .issue as $issue
+| (([$issue.comments[]? | select((.body // "") | test("^\\s*<!-- deliver:done -->")) | .createdAt] | max) // $pr.createdAt) as $since
+| ([$issue.comments[]?, $pr.comments[]? | select(human and .createdAt > $since)] | length) as $comments
+| ([$pr.reviews[]? | select(human and (.submittedAt // "") > $since and .state != "PENDING" and .state != "DISMISSED" and (.state != "APPROVED" or (.body // "") != ""))] | length) as $reviews
+| "\(if $pr.mergeable == "CONFLICTING" then 1 else 0 end) \($comments + $reviews)"'
+
+review_activity() {
+    local worktree="$1" number="$2" branch prs issue
+    branch=$(worktree_branch "$worktree") || return 1
+    prs=$(gh pr list --head "$branch" --state open --limit 1 --json number,mergeable,createdAt,comments,reviews 9>&-) || return 1
+    jq -e 'type == "array"' <<< "$prs" > /dev/null 2>&1 || return 1
+    [ "$(jq 'length' <<< "$prs")" -gt 0 ] || return 0
+    issue=$(gh issue view "$number" --json comments 9>&-) || return 1
+    jq -e 'type == "object"' <<< "$issue" > /dev/null 2>&1 || return 1
+    jq -n -r --argjson pr "$(jq -c '.[0]' <<< "$prs")" --argjson issue "$issue" \
+        "{pr: \$pr, issue: \$issue} | $REVIEW_ACTIVITY_FILTER"
+}
