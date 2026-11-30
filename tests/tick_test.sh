@@ -641,11 +641,19 @@ jira_transitions_to() {
     stub_output "curl.GET.rest-api-2-issue-$1-transitions" '{"transitions":[{"id":"21","to":{"name":"In progress"}},{"id":"41","to":{"name":"Needs human"}}]}'
 }
 
-test_github_assignee_filters_the_board() {
+test_github_assignee_limits_launches_only() {
+    local worktree output
     config_set '.assignee = "octocat"'
-    issues 68
-    "$TICK" > /dev/null
+    worktree=$(add_worktree deliver-70)
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 Ready)" "$(item_node 69 Ready)" "$(item_node 70 Ready)")"
+    stub_output gh.api-graphql.2 "$(items_page "$(item_node 69 Ready)")"
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets")" "lecture de tous les tickets"
     assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets assignee:octocat")" "filtre d'assignee"
+    assert_contains "$output" "#69 lancée" "ticket de l'assignee"
+    assert_not_contains "$output" "#68" "ticket d'un autre"
+    assert_contains "$output" "#70 reprise" "livraison réassignée reprise"
 }
 
 test_jira_ready_ticket_is_launched() {
@@ -668,11 +676,27 @@ test_jira_assignee_filters_the_board() {
     config_set '.assignee = "@me"'
     jira_stub_issues
     "$TICK" > /dev/null
+    assert_contains "$(stub_log)" 'AND status in ("Ready", "In progress", "Needs human", "In review") --data-urlencode' "lecture de tous les tickets"
     assert_contains "$(stub_log)" 'AND status in ("Ready", "In progress", "Needs human", "In review") AND assignee = currentUser() --data-urlencode' "moi"
     : > "$STUB_LOG"
     config_set '.assignee = "5b10ac8d82e05b22cc7d4ef5"'
     "$TICK" > /dev/null
     assert_contains "$(stub_log)" 'AND assignee = "5b10ac8d82e05b22cc7d4ef5" --data-urlencode' "une personne"
+}
+
+test_jira_assignee_limits_launches_only() {
+    local worktree output
+    jira_config
+    config_set '.assignee = "@me"'
+    worktree=$(add_worktree deliver-PROJ-3)
+    stub_output curl.GET.rest-agile-1.0-board-12-issue.1 "$(jira_issues_page PROJ-1=Ready PROJ-2=Ready "PROJ-3=Ready" "PROJ-4=In review")"
+    stub_output curl.GET.rest-agile-1.0-board-12-issue.2 "$(jira_issues_page PROJ-2=Ready)"
+    jira_transitions_to PROJ-2
+    jira_transitions_to PROJ-3
+    output=$("$TICK")
+    assert_contains "$output" "PROJ-2 lancée" "ticket de l'assignee"
+    assert_not_contains "$output" "PROJ-1" "ticket d'un autre"
+    assert_contains "$output" "PROJ-3 reprise" "livraison réassignée reprise"
 }
 
 test_jira_tickets_are_taken_in_number_order() {

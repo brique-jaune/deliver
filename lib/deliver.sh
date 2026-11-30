@@ -295,15 +295,17 @@ jira_project_clause() {
 }
 
 # Tickets the loop sorts: open issues of the repository on GitHub, issues of the
-# four watched columns on JIRA, of the configured assignee only.
+# four watched columns on JIRA. With assignee_only, those of the configured
+# assignee only.
 project_issues() {
+    local assignee_only="${1:-}"
     if [ "$TRACKER" = jira ]; then
         local statuses
         statuses="$(filter_text "$STATUS_READY"), $(filter_text "$STATUS_IN_PROGRESS"), $(filter_text "$STATUS_NEEDS_HUMAN"), $(filter_text "$STATUS_IN_REVIEW")"
-        jira_items "$(jira_project_clause) AND status in ($statuses)$(jira_assignee_clause)"
+        jira_items "$(jira_project_clause) AND status in ($statuses)${assignee_only:+$(jira_assignee_clause)}"
         return
     fi
-    project_items "is:open" "${ASSIGNEE:+assignee:$ASSIGNEE}"
+    project_items "is:open" "${assignee_only:+${ASSIGNEE:+assignee:$ASSIGNEE}}"
 }
 
 done_issue_numbers() {

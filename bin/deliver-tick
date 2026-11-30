@@ -39,6 +39,16 @@ if ! issues=$(project_issues); then
     echo "passage annulé : lecture du $BOARD_LABEL en échec ou réponse inattendue ($SCOPE_HINT)." >&2
     exit 1
 fi
+# The assignee only limits what gets launched: every other decision sees all
+# the tickets, so a reassigned delivery still pauses, resumes and gets cleaned.
+assigned='null'
+if [ -n "$ASSIGNEE" ]; then
+    if ! assigned_items=$(project_issues assignee_only); then
+        echo "passage annulé : lecture des tickets de $ASSIGNEE dans le $BOARD_LABEL en échec ou réponse inattendue ($SCOPE_HINT)." >&2
+        exit 1
+    fi
+    assigned=$(jq -c '[.[].number | tostring] | unique' <<< "$assigned_items")
+fi
 if ! sessions=$(sessions_json); then
     echo "passage annulé : « claude agents --json » a échoué ou n'a pas rendu une liste." >&2
     exit 1
@@ -194,6 +204,10 @@ La livraison n'avance plus depuis $stall_minutes minutes (permission refusée, a
         else
             report "$ref en cours$(session_suffix "$(jq -r '.id // ""' <<< "$current")")"
         fi
+        continue
+    fi
+    if [ ! -d "$worktree" ] && [ "$assigned" != null ] \
+        && ! jq -e --arg id "$number" 'index($id) != null' <<< "$assigned" > /dev/null; then
         continue
     fi
     if [ "$active" -ge "$max" ]; then
