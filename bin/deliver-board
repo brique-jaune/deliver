@@ -127,9 +127,9 @@ jira_columns() {
         || fail "board $board illisible ($JIRA_HINT)."
     names=$(jira_api GET "/rest/api/2/status") \
         || fail "statuts JIRA illisibles ($JIRA_HINT)."
-    jq -ce --argjson names "$names" \
-        '[.columnConfig.columns[] | {name, statuses: [.statuses[]?.id as $id | $names[] | select(.id == $id) | .name]}]' \
-        <<< "$configuration" 2>/dev/null \
+    # Both answers go through stdin: a site's status list can outgrow an argument.
+    jq -ces '.[1] as $names | [.[0].columnConfig.columns[] | {name, statuses: [.statuses[]?.id as $id | $names[] | select(.id == $id) | .name]}]' \
+        <<< "$configuration"$'\n'"$names" 2>/dev/null \
         || fail "board $board : réponse inattendue."
 }
 

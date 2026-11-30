@@ -35,7 +35,11 @@ else
     check(.board.statusField; name; "board.statusField : chaîne non vide sans guillemet droit (\") attendue")
 end,
 check(.board.number; positive; "board.number : entier positif attendu"),
-check(.assignee; . == null or name; "assignee : chaîne non vide sans guillemet droit (\") attendue"),
+if .tracker == "jira" then
+    check(.assignee; . == null or name; "assignee : chaîne non vide sans guillemet droit (\") attendue")
+else
+    check(.assignee; . == null or (type == "string" and test("^(@me|[A-Za-z0-9][A-Za-z0-9-]*)$")); "assignee : login GitHub ou @me attendu")
+end,
 (roles[] as $role | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
 ((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
@@ -265,15 +269,17 @@ jira_assignee_clause() {
 # jira_items <JQL>: the board's issues of the configured project matching the JQL,
 # as [{number: key, status}], every page read.
 jira_items() {
-    local jql="$1" start=0 all='[]' page count total
+    local jql="$1" start=0 all="" page count total
     while :; do
         page=$(jira_api GET "/rest/agile/1.0/board/$BOARD_NUMBER/issue" --get \
             --data-urlencode "jql=$jql" --data-urlencode "fields=status" \
             --data-urlencode "startAt=$start" --data-urlencode "maxResults=100") || return 1
         jq -e '(.issues | type) == "array"' <<< "$page" > /dev/null 2>&1 || return 1
-        all=$(jq -c --argjson all "$all" --arg project "$JIRA_PROJECT" \
-            '$all + [.issues[] | select(type == "object" and (.key | type) == "string" and (.key | test("^" + $project + "-[0-9]+$"))) | {number: .key, status: ((try .fields.status.name catch null) // "" | if type == "string" then . else "" end)}]' \
-            <<< "$page")
+        # One item per line, gathered through stdin: a growing list passed as an
+        # argument would hit the per-argument size limit on a large project.
+        all+=$(jq -c --arg project "$JIRA_PROJECT" \
+            '.issues[] | select(type == "object" and (.key | type) == "string" and (.key | test("^" + $project + "-[0-9]+$"))) | {number: .key, status: ((try .fields.status.name catch null) // "" | if type == "string" then . else "" end)}' \
+            <<< "$page")$'\n'
         count=$(jq '.issues | length' <<< "$page")
         total=$(jq '.total // 0 | if type == "number" then . else 0 end' <<< "$page")
         start=$((start + count))
@@ -281,7 +287,7 @@ jira_items() {
             break
         fi
     done
-    echo "$all"
+    jq -cs . <<< "$all"
 }
 
 jira_project_clause() {

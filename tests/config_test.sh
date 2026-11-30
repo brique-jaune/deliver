@@ -65,7 +65,7 @@ test_tracker_defaults_to_github() {
 test_jira_config_passes() {
     local output
     jira_config
-    config_set '.assignee = "@me"'
+    config_set '.assignee = "5b10:ac8d 82e0"'
     output=$("$CONFIG_BIN" check 2>&1)
     assert_eq "0" "$?" "code de sortie : $output"
     assert_eq "jira" "$("$CONFIG_BIN" get .tracker)" "tracker"
@@ -82,6 +82,8 @@ test_each_invalid_tracker_value_is_reported() {
     assert_invalid '.assignee = ""' "assignee"
     assert_invalid '.assignee = 3' "assignee"
     assert_invalid '.assignee = "a\"b"' "assignee"
+    assert_invalid '.assignee = "Jane Doe"' "assignee : login GitHub ou @me attendu"
+    assert_invalid '.tracker = "jira" | .board = {site: "https://acme.atlassian.net", project: "PROJ", number: 12} | .assignee = "a\"b"' "assignee"
     assert_invalid '.tracker = "jira" | .board = {project: "PROJ", number: 12}' "board.site"
     assert_invalid '.tracker = "jira" | .board = {site: "acme.atlassian.net", project: "PROJ", number: 12}' "board.site"
     assert_invalid '.tracker = "jira" | .board = {site: "https://acme.atlassian.net/", project: "PROJ", number: 12}' "board.site"

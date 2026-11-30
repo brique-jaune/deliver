@@ -212,6 +212,20 @@ test_jira_check_accepts_a_complete_board() {
     assert_contains "$output" "board 12 du projet JIRA PROJ" "compte rendu"
 }
 
+test_jira_check_reads_a_large_status_list() {
+    local output padding statuses id
+    jira_config
+    jira_board_config
+    padding=$(printf 'x%.0s' {1..400})
+    statuses='{"id":"1","name":"Ready"},{"id":"2","name":"In progress"},{"id":"3","name":"Needs human"},{"id":"4","name":"In review"},{"id":"5","name":"Done"}'
+    for id in $(seq 100 500); do
+        statuses+=",{\"id\":\"$id\",\"name\":\"Statut $id\",\"description\":\"$padding\"}"
+    done
+    stub_output curl.GET.rest-api-2-status "[$statuses]"
+    output=$("$STATUS" --check 2>&1)
+    assert_eq "0" "$?" "code de sortie : $output"
+}
+
 test_jira_check_names_statuses_missing_from_the_board() {
     local output
     jira_config

@@ -11,8 +11,9 @@ jira_check() {
     local configuration names board_statuses missing="" status
     if ! configuration=$(jira_api GET "/rest/agile/1.0/board/$BOARD_NUMBER/configuration" 2>/dev/null) \
         || ! names=$(jira_api GET "/rest/api/2/status" 2>/dev/null) \
-        || ! board_statuses=$(jq -ce --argjson names "$names" \
-            '[.columnConfig.columns[].statuses[].id as $id | $names[] | select(.id == $id) | .name]' <<< "$configuration" 2>/dev/null); then
+        || ! board_statuses=$(jq -ces \
+            '.[1] as $names | [.[0].columnConfig.columns[].statuses[].id as $id | $names[] | select(.id == $id) | .name]' \
+            <<< "$configuration"$'\n'"$names" 2>/dev/null); then
         echo "$BOARD_LABEL illisible ($SCOPE_HINT)." >&2
         exit 1
     fi
