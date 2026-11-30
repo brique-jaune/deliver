@@ -710,6 +710,18 @@ test_jira_running_session_is_matched_by_worktree_and_name() {
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
 }
 
+test_jira_unrelated_session_names_are_not_deliveries() {
+    local output
+    jira_config
+    config_set '.loop.maxParallel = 1'
+    jira_stub_issues PROJ-12=Ready
+    jira_transitions_to PROJ-12
+    sessions '{"pid":2,"id":"b2","cwd":"/elsewhere","kind":"background","name":"deliver docs","status":"idle","state":"done"}' '{"pid":3,"id":"c3","cwd":"/elsewhere","kind":"interactive","name":"deliver #68","status":"idle","state":""}'
+    output=$("$TICK")
+    assert_contains "$output" "PROJ-12 lancée" "plafond libre"
+    assert_not_contains "$(stub_log)" "claude stop" "aucune session arrêtée"
+}
+
 test_jira_stalled_session_is_stopped_with_a_comment() {
     local worktree output
     jira_config

@@ -46,7 +46,12 @@ fi
 
 worktrees_prefix="$root/.claude/worktrees/deliver-"
 # Session names are "deliver <ref>": "deliver #68" on GitHub, "deliver PROJ-12" on JIRA.
-name_prefix="deliver $(issue_ref "")"
+# Only a name with a ticket id of the configured tracker counts as a delivery.
+if [ "$TRACKER" = jira ]; then
+    name_pattern="^deliver (${JIRA_PROJECT}-[0-9]+)$"
+else
+    name_pattern="^deliver #([0-9]+)$"
+fi
 
 status_of() {
     jq -r --arg id "$1" 'first(.[] | select((.number | tostring) == $id) | .status) // ""' <<< "$issues"
@@ -125,10 +130,8 @@ issue_of_session() {
             number=${number%%/*}
             ;;
     esac
-    if [ -z "${number:-}" ]; then
-        case "$name" in
-            "$name_prefix"*) number=${name#"$name_prefix"} ;;
-        esac
+    if [ -z "${number:-}" ] && [[ "$name" =~ $name_pattern ]]; then
+        number=${BASH_REMATCH[1]}
     fi
     echo "${number:-}"
 }
@@ -153,8 +156,8 @@ while read -r current; do
 done <<< "$(jq -c '.[]' <<< "$sessions")"
 sessions=$kept
 
-active=$(jq -r --arg prefix "$worktrees_prefix" --arg name "$name_prefix" \
-    '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | startswith($name)) then (.name | ltrimstr($name)) else empty end] | unique | length' <<< "$sessions")
+active=$(jq -r --arg prefix "$worktrees_prefix" --arg name "$name_pattern" \
+    '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | test($name)) then (.name | match($name) | .captures[0].string) else empty end] | unique | length' <<< "$sessions")
 
 watched=$(jq -c --arg ready "$STATUS_READY" --arg progress "$STATUS_IN_PROGRESS" --arg human "$STATUS_NEEDS_HUMAN" \
     '[.[] | select(.status == $ready or .status == $progress or .status == $human) | .number] | unique' <<< "$issues")
