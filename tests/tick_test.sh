@@ -26,6 +26,30 @@ sessions() {
     stub_output claude.agents "[$json]"
 }
 
+no_open_pr() {
+    stub_output gh.pr-list '[]'
+}
+
+# open_pr <mergeable> [comments] [reviews]: the open PR of the branch, created at 10:00.
+open_pr() {
+    stub_output gh.pr-list "[{\"number\":5,\"mergeable\":\"$1\",\"createdAt\":\"2026-11-30T10:00:00Z\",\"comments\":[${2:-}],\"reviews\":[${3:-}]}]"
+}
+
+# issue_comments [comments]: the comments of issue #68, read once before any status change.
+issue_comments() {
+    stub_output gh.issue-view-68.1 "{\"comments\":[${1:-}]}"
+}
+
+# comment <association> <time> <body>
+comment() {
+    printf '{"author":{"login":"someone"},"authorAssociation":"%s","createdAt":"2026-11-30T%s:00Z","body":"%s"}' "$1" "$2" "$3"
+}
+
+# review <association> <time> <state> [body]
+review() {
+    printf '{"author":{"login":"someone"},"authorAssociation":"%s","submittedAt":"2026-11-30T%s:00Z","state":"%s","body":"%s"}' "$1" "$2" "$3" "${4:-}"
+}
+
 transcript_aged() {
     mkdir -p "$AUTO_DELIVER_PROJECTS_DIR/some-project"
     touch -d "$2 minutes ago" "$AUTO_DELIVER_PROJECTS_DIR/some-project/$1-full.jsonl"
@@ -189,6 +213,7 @@ test_other_statuses_are_ignored() {
     local output
     add_worktree deliver-68 > /dev/null
     issues "68:In review" "69:Backlog"
+    no_open_pr
     output=$("$TICK")
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
     assert_eq "#68 en revue" "$output" "compte rendu"
@@ -199,7 +224,7 @@ test_in_review_worktree_reports_its_review_url() {
     worktree=$(add_worktree deliver-68)
     config_set '.commands.reviewUrl = "printf \"https://review.test/%s\\nignored\\n\" \"$(basename \"$1\")\"; echo \"review @$PWD\" >> \"$STUB_LOG\""'
     issues "68:In review"
-    stub_output gh.pr-list MERGED
+    no_open_pr
     output=$("$TICK")
     assert_eq "#68 en revue, à tester sur https://review.test/deliver-68" "$output" "compte rendu"
     assert_contains "$(stub_log)" "review @$worktree" "lancée dans le worktree"
@@ -212,6 +237,7 @@ test_failing_review_url_reports_no_url() {
     add_worktree deliver-68 > /dev/null
     config_set '.commands.reviewUrl = "echo https://partial.test; exit 1"'
     issues "68:In review"
+    no_open_pr
     output=$("$TICK")
     assert_eq "#68 en revue" "$output" "compte rendu"
 }
@@ -275,6 +301,7 @@ test_review_url_uses_the_main_repository_config() {
     mkdir -p "$worktree/.claude"
     jq '.commands.reviewUrl = "echo https://branch.test"' "$CONFIG" > "$worktree/.claude/deliver.json"
     issues "68:In review"
+    no_open_pr
     output=$("$TICK")
     assert_eq "#68 en revue, à tester sur https://main.test" "$output" "configuration du dépôt principal"
 }
@@ -635,6 +662,109 @@ test_unexpected_agents_shape_aborts_tick() {
     "$TICK" > /dev/null 2>&1
     assert_eq "1" "$?" "code de sortie"
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_review_conflict_launches_a_touch_up() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In review"
+    open_pr CONFLICTING
+    issue_comments
+    output=$("$TICK")
+    assert_contains "$output" "#68 en revue : conflit avec main, retouche lancée" "compte rendu"
+    assert_contains "$(stub_log)" "gh pr list --head worktree-deliver-68 --state open" "PR de la branche"
+    assert_contains "$(stub_log)" "claude --bg -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise dans le worktree"
+    assert_contains "$(stub_log)" "$(status_call "In progress")" "statut"
+}
+
+test_review_comments_since_last_report_launch_a_touch_up() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review"
+    open_pr MERGEABLE "$(comment OWNER 12:00 "renomme ce bouton")" "$(review COLLABORATOR 12:30 CHANGES_REQUESTED)"
+    issue_comments "$(comment OWNER 10:30 "<!-- deliver:done -->\\nrapport")"
+    output=$("$TICK")
+    assert_contains "$output" "#68 en revue : 2 commentaires, retouche lancée" "compte rendu"
+    assert_contains "$(stub_log)" "claude --bg" "relance"
+}
+
+test_review_comments_before_last_report_are_already_handled() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review"
+    open_pr MERGEABLE "$(comment OWNER 11:00 "renomme ce bouton")"
+    issue_comments "$(comment OWNER 10:30 "<!-- deliver:done -->\\npremier")","$(comment OWNER 11:30 "<!-- deliver:done -->\\nsecond")"
+    output=$("$TICK")
+    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
+}
+
+test_review_ignores_delivery_outsiders_and_bare_approvals() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review"
+    open_pr MERGEABLE "$(comment NONE 12:00 "spam")" "$(review OWNER 12:00 APPROVED)","$(review MEMBER 12:00 DISMISSED "vieux")","$(review CONTRIBUTOR 12:00 COMMENTED "avis externe")"
+    issue_comments "$(comment OWNER 12:00 "<!-- deliver:progress -->\\nsuivi")","$(comment OWNER 12:05 "<!-- deliver:stalled -->\\nbloquée")"
+    output=$("$TICK")
+    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
+}
+
+test_review_issue_comment_without_report_counts_from_pr_creation() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review"
+    open_pr UNKNOWN "" "$(review OWNER 12:00 APPROVED "un détail : la marge")"
+    issue_comments "$(comment MEMBER 09:00 "avant la PR")","$(comment MEMBER 11:00 "après la PR")"
+    output=$("$TICK")
+    assert_contains "$output" "#68 en revue : 2 commentaires, retouche lancée" "compte rendu"
+}
+
+test_review_touch_up_respects_the_cap() {
+    local worktree output
+    config_set '.loop.maxParallel = 1'
+    worktree=$(add_worktree deliver-69)
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review" "69:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    open_pr CONFLICTING
+    issue_comments
+    output=$("$TICK")
+    assert_contains "$output" "#68 en revue : conflit avec main, retouche en attente (plafond)" "plafond"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
+}
+
+test_review_with_open_session_is_not_relaunched() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In review"
+    sessions "$(session a1 "$worktree" interactive idle waiting)"
+    open_pr CONFLICTING
+    issue_comments
+    output=$("$TICK")
+    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh pr list" "PR non lue"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
+}
+
+test_review_without_open_pr_is_only_reported() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review"
+    no_open_pr
+    output=$("$TICK")
+    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh issue view 68 --json comments" "issue non lue"
+}
+
+test_review_read_failure_is_reported() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In review"
+    stub_exit gh.pr-list 1
+    output=$("$TICK")
+    assert_eq "#68 en revue ; lecture de la PR en échec, conflits et commentaires non surveillés" "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
 
 run_tests

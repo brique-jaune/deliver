@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 Entrée : `$ARGUMENTS`
 
-Sortie attendue : une PR sur `main`, relue, documentée, `deliver-run verify` vert, que l'utilisateur n'a plus qu'à vérifier et fusionner. La livraison s'arrête à la PR ouverte : elle ne surveille pas la CI, dont les checks se valident sur GitHub avant la fusion.
+Sortie attendue : une PR sur `main`, relue, documentée, `deliver-run verify` vert, que l'utilisateur n'a plus qu'à vérifier et fusionner. La session s'arrête à la PR ouverte : elle ne surveille pas la CI, dont les checks se valident sur GitHub avant la fusion. Ensuite, tant que la PR n'est pas fusionnée, la boucle de `/deliver:auto` surveille deux choses seulement, un conflit avec `main` et les commentaires d'un humain sur l'issue ou la PR, et relance la livraison en reprise dans son worktree pour les traiter.
 
 Configuration : `.claude/deliver.json` du dépôt (`deliver-config path` donne son chemin, `deliver-config get <filtre jq>` une valeur). Les colonnes du board se désignent par rôle (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`) : leurs noms viennent de `statuses`.
 
@@ -85,6 +85,7 @@ Taille M · PR #76 · démarrée à 14:05
 - **Git** : branche `type/sujet-court` en anglais, `type` pris dans `deliver-config get '.branchPrefixes[]'`, jamais un préfixe de nom d'utilisateur. Commits conventionnels en anglais, terminés par la ligne d'attribution, faits au fil de l'eau : aucune étape ne se termine avec du travail non commité. Jamais de `--force` sur une branche poussée.
 - **Tests** : pendant le travail, seulement les tests des fichiers touchés. `deliver-run verify` complet une seule fois, à la fin (étape 7). Jamais deux suites qui partagent une ressource (base de test, par exemple, selon les conventions) en même temps.
 - Les fichiers listés dans `conventions` de la configuration font foi : lire le fichier du sujet avant d'y toucher.
+- **Commentaires de la livraison** : chaque commentaire qu'elle poste commence par un marqueur `<!-- deliver:… -->` (suivi, pause, rapport). Elle ne répond jamais dans un fil de revue ni par un commentaire de PR : ses réponses aux commentaires vont dans le commentaire de rapport de l'issue. La boucle compte comme demande de retouche tout commentaire d'un humain sans marqueur : une réponse sans marqueur relancerait la livraison sur elle-même.
 
 ## 1. Entrée
 
@@ -95,17 +96,17 @@ Taille M · PR #76 · démarrée à 14:05
 5. Avec une issue : `deliver-status N inProgress` (colonne du rôle `inProgress` ; un échec se signale dans le rapport et ne bloque pas la livraison), puis le commentaire de suivi : récap de ce que demande l'issue, étape 1 en cours (une reprise le met à jour, voir « Suivi sur l'issue »).
 6. Reprise, si la branche du worktree a des commits propres (`git log origin/main..` non vide) ou si l'issue a un commentaire `<!-- deliver:pause -->`, `<!-- deliver:stalled -->` ou `<!-- deliver:done -->` :
    - relire les commentaires de l'issue après le dernier marqueur : ce sont les réponses, elles priment sur le plan d'origine. Seuls comptent les commentaires d'auteurs `OWNER`, `MEMBER` ou `COLLABORATOR` (`gh issue view N --json comments --jq '.comments[] | {author: .author.login, association: .authorAssociation, body}'`) ; un autre est ignoré et signalé dans la PR ;
-   - relire la PR de la branche s'il y en a une : `gh pr view --comments`, commentaires de revue (`gh api repos/{owner}/{repo}/pulls/<numéro>/comments`) ; une CI rouge ou un conflit avec `main` ne se traitent que s'ils sont signalés dans ces commentaires ou dans ceux de l'issue, sans relire ni surveiller les checks : le commentaire dit ce qui échoue, et s'il ne suffit pas pour corriger, c'est un blocage réel (« Pause » en `--auto`, qui demande l'extrait du journal) ;
+   - relire la PR de la branche s'il y en a une : `gh pr view --comments`, revues (`gh pr view --json reviews`), commentaires de revue (`gh api repos/{owner}/{repo}/pulls/<numéro>/comments`), et son état de fusion (`gh pr view --json mergeable`) : `CONFLICTING`, c'est un conflit avec `main` à résoudre, signalé ou non ; une CI rouge ne se traite que si elle est signalée dans ces commentaires ou dans ceux de l'issue, sans relire ni surveiller les checks : le commentaire dit ce qui échoue, et s'il ne suffit pas pour corriger, c'est un blocage réel (« Pause » en `--auto`, qui demande l'extrait du journal) ;
    - `git log origin/main..` pour savoir ce qui est fait ;
    - worktree sale : commiter le travail en cours (`chore: wip`) avant de reprendre ;
-   - resynchroniser le commentaire de suivi et reprendre à l'étape où le travail s'était arrêté (après une PR prête : étapes 4 à 8 pour une revue, une CI rouge ou un conflit signalés en commentaire ; conflit : `git merge origin/main` dans la branche, résolution, tests touchés, jamais de rebase sur une branche poussée ; l'étape 8 ne fait alors que pousser sur la PR existante, sans `gh pr create` ; puis étape 9, nouveau rapport). La reprise ne surveille pas la CI non plus.
+   - resynchroniser le commentaire de suivi et reprendre à l'étape où le travail s'était arrêté (après une PR prête : étapes 4 à 8 pour une revue ou une CI rouge signalées en commentaire, ou pour un conflit ; des commentaires qui ne demandent aucun changement (approbation, remerciement, question déjà répondue) mènent directement à l'étape 9, avec un rapport court qui dit pourquoi rien ne change ; conflit : `git merge origin/main` dans la branche, résolution, tests touchés, jamais de rebase sur une branche poussée ; l'étape 8 ne fait alors que pousser sur la PR existante, sans `gh pr create` ; puis étape 9, nouveau rapport). La reprise ne surveille pas la CI non plus.
 7. Sinon, `git fetch origin` : la branche du worktree part de `origin/main` à jour.
 
 ## 2. Cadrage et taille
 
 Lire les fichiers listés par `deliver-config get '.conventions[]'` qui concernent le sujet (un dossier : les fichiers du sujet qu'il contient), la spec fonctionnelle si une règle métier change, et le code concerné. Classer :
 
-- **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de sous-agent, pas de validation.
+- **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de validation, et pas de sous-agent pour le code (les relectures à contexte neuf des étapes 5 et 7 s'appliquent quand même).
 - **M** : plusieurs parties (serveur et client, par exemple), ou nouveau contrat : route, schéma de données, migration, événement. Plan de 2 ou 3 étapes, écrit dans la conversation. Sous-agents seulement si deux pistes sont vraiment indépendantes.
 - **L** : nouveau mode, nouveau domaine, refonte. Spec dans `docs/superpowers/specs/AAAA-MM-JJ-sujet-design.md` et plan dans `docs/superpowers/plans/AAAA-MM-JJ-sujet.md`, commités avant le code. Exécution par sous-agents.
 
@@ -145,8 +146,12 @@ Tout ce qui ne dépend pas d'un autre résultat part dans **le même message** :
 
 ## 5. Relecture
 
-- Une seule relecture de toute la branche contre `origin/main` : skill `code-review` au niveau `high`.
-- Corriger tous les points, mineurs compris, sans demander. Un point écarté l'est avec sa raison, reportée dans la PR.
+La session a écrit le code : elle ne le relit pas elle-même, son contexte (plan, arbitrages, justifications) l'ancrerait sur ses propres choix. La relecture part dans un sous-agent à contexte neuf, à toutes les tailles.
+
+- Une seule relecture de toute la branche contre `origin/main`, par un sous-agent lancé pour l'occasion.
+- Son brief ne donne que la matière brute : le numéro de l'issue (ou la demande d'origine, telle quelle), la commande `git diff origin/main...HEAD` à lancer dans le worktree, les chemins de la spec ou du plan s'il y en a, les fichiers de `conventions` du sujet. Jamais de résumé de ce qui a été fait, de justification d'un choix ni d'avis sur ce qui serait solide ou fragile : le reviewer se fait son idée seul, depuis le code.
+- Mission du reviewer : lancer le skill `code-review` au niveau `high` sur la branche contre `origin/main`, puis compléter avec ce que ce skill ne voit pas seul, les écarts à l'issue, à la spec et aux conventions. Si le skill ne peut pas tourner (indisponible, échec), il fait la même relecture lui-même : bugs, écarts, cas oubliés, tests manquants, et le signale dans son retour. Lecture seule : il ne modifie rien, ne commite pas, ne pousse pas, et le skill ne corrige rien (ni `--fix` ni `--comment`). Il rend une liste de points, chacun avec sa criticité (majeur, mineur), `fichier:ligne`, le défaut et un scénario concret qui le déclenche.
+- La session principale corrige tous les points, mineurs compris, sans demander. Un point écarté l'est avec sa raison, reportée dans la PR.
 - Après les corrections, seulement les tests touchés.
 
 ## 6. Documentation
@@ -157,7 +162,7 @@ Reporter les changements dans les fichiers de `conventions` du sujet (le fichier
 
 - `deliver-run verify` doit passer. Après un échec, corriger puis relancer `deliver-run verify`.
 - `deliver-run e2e` si un parcours utilisateur change. Code 78 (non configurée) : le dire dans le rapport, sous « ce qui n'a pas été vérifié ».
-- UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions, comparées à la maquette image contre image. Corriger les écarts.
+- UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions. La comparaison ne se fait pas dans la session, qui a conçu la maquette et écrit le code : elle part dans un sous-agent à contexte neuf. Son brief ne donne que les chemins des captures des vraies pages, ceux des captures validées de la maquette (sans maquette, en taille S : l'issue ou la demande d'origine, qui dit le résultat attendu) et les fichiers de conventions de design du projet, sans rien dire du code ni des choix faits. Il compare image contre image, en lecture seule, et rend la liste des écarts (page, taille, ce qui diffère). La session corrige, refait les captures et relance un nouveau sous-agent, jusqu'à ce qu'il n'en signale plus ; un écart gardé exprès va dans la PR avec sa raison.
 - `git status` ne montre que les changements voulus, tous commités.
 
 ## 8. PR
@@ -199,5 +204,7 @@ Court, en français :
 - « Tester sur tes appareils » : les URLs de test, pour essayer en vrai avant de fusionner. Les obtenir dans le worktree par `deliver-run testUrls <chemins…>`, avec les pages que la livraison touche (`/`, `/admin`…). Recopier sa sortie telle quelle. Code 78 (non configurée) : pas de section « Tester sur tes appareils ».
 
 Dernière ligne : « À toi de fusionner. » Ne rien fusionner.
+
+Juste avant, sur une reprise après une PR prête : relire les commentaires arrivés depuis le début de la reprise et l'état de fusion de la PR ; un nouveau commentaire ou un nouveau conflit se traite avant le rapport (retour à l'étape qu'il demande), sinon la boucle ne le verrait plus, puisqu'elle ne compte que les commentaires postérieurs au dernier rapport.
 
 Puis, avec une issue : le commentaire de suivi une dernière fois (toutes les étapes closes, « Où j'en suis » : terminé, PR prête à fusionner) ; le commentaire de rapport, `gh issue comment N --body-file <fichier>`, corps qui commence par `<!-- deliver:done -->` puis donne le rapport entier ci-dessus (lien de la PR, checks à valider sur GitHub, taille et ce qui a été livré, tests lancés, décisions prises pour toi, ce qui n'a pas été vérifié, URLs de test), en Markdown ; une retouche après la PR ajoute un nouveau commentaire de rapport, jamais une modification de l'ancien ; `deliver-status N inReview`. Dans tous les cas, l'environnement du worktree reste démarré pour ces tests, jamais de `deliver-run stop` ici : le ménage de `/deliver:auto` (ou `deliver-clean`) le supprime avec le worktree quand l'issue passe dans la colonne du rôle `done` (sans issue : PR fusionnée ou fermée). Sans `--auto`, `ExitWorktree` avec `action: "keep"`.

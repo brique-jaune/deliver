@@ -37,7 +37,7 @@ L'état d'une livraison est la valeur du champ de statut (`board.statusField`) d
 | `ready` | l'humain | à livrer |
 | `inProgress` | la boucle, au lancement, et `/deliver:manual` à l'entrée | une session travaille dessus |
 | `needsHuman` | `/deliver:manual --auto` devant un blocage réel, ou la boucle sur une session bloquée | besoin d'une intervention : questions en commentaire, attente d'une réponse |
-| `inReview` | `/deliver:manual`, PR prête | à tester puis fusionner : la session s'arrête, le worktree reste en place, la boucle signale son adresse de test (`reviewUrl`) à chaque passage |
+| `inReview` | `/deliver:manual`, PR prête | à tester puis fusionner : la session s'arrête, le worktree reste en place, la boucle signale son adresse de test (`reviewUrl`) à chaque passage et relance une retouche sur un conflit ou un commentaire |
 | `done` | GitHub à la fusion de la PR ou à la fermeture de l'issue, ou l'humain | terminé : le passage suivant supprime le worktree |
 
 `/deliver:auto` vérifie au démarrage que le board est lisible et que les cinq colonnes existent (`deliver-status --check`). Une colonne se pose par `deliver-status <N> <rôle>`, qui ajoute l'issue au board si elle n'y est pas.
@@ -58,7 +58,7 @@ Lecture du board : `gh api graphql --paginate` sur `repositoryOwner(login:)` (or
 
 Plafond : `loop.maxParallel` livraisons actives, c'est-à-dire des worktrees `deliver-*` avec une session, qu'elle vienne de la boucle ou d'une livraison manuelle. Le dépôt principal ne compte pas.
 
-Retouches après la PR : l'humain signale ce qu'il faut reprendre en commentaire (issue ou PR) et remet l'issue en `ready`. La reprise lit les commentaires de l'issue, la revue et les commentaires de la PR, corrige et pousse sur la même PR (jamais de push forcé, conflits par fusion de la branche principale), puis remet l'issue en `inReview` avec un nouveau rapport.
+Retouches après la PR : tant que la PR est ouverte et qu'aucune session ne tourne sur l'issue, chaque passage lit son état de fusion et ses commentaires (`gh pr list --head <branche>`, `gh issue view N --json comments`). Un conflit avec `main`, ou un commentaire d'un humain (`OWNER`, `MEMBER`, `COLLABORATOR`, sans marqueur `<!-- deliver:… -->`) ou une revue autre qu'une approbation sans texte postés après le dernier rapport `<!-- deliver:done -->`, relance la livraison dans son worktree et passe l'issue en `inProgress`. Le dernier rapport sert de repère : la reprise en poste un nouveau, même quand rien ne change, et relit les commentaires juste avant pour n'en perdre aucun. C'est pourquoi la livraison ne poste que des commentaires marqués et ne répond jamais dans les fils de revue. La CI n'est pas surveillée : une CI cassée se signale en commentaire. Remettre l'issue en `ready` relance aussi une reprise. La reprise lit les commentaires de l'issue, la revue et les commentaires de la PR, corrige et pousse sur la même PR (jamais de push forcé, conflits par fusion de la branche principale), puis remet l'issue en `inReview` avec un nouveau rapport.
 
 ## Session bloquée
 

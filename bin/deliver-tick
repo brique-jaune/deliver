@@ -204,11 +204,39 @@ for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status ==
     worktree="${worktrees_prefix}$number"
     [ -d "$worktree" ] || continue
     url=$(review_url "$worktree")
-    if [ -n "$url" ]; then
-        report "#$number en revue, à tester sur $url"
-    else
-        report "#$number en revue"
+    line="#$number en revue"
+    [ -n "$url" ] && line="$line, à tester sur $url"
+    current=$(session_for "$sessions" "$worktree" "deliver #$number") || exit 1
+    if [ -n "$current" ]; then
+        report "$line"
+        continue
     fi
+    if ! activity=$(review_activity "$worktree" "$number"); then
+        report "$line ; lecture de la PR en échec, conflits et commentaires non surveillés"
+        continue
+    fi
+    read -r conflict comments <<< "${activity:-0 0}"
+    reasons=()
+    [ "$conflict" -eq 1 ] && reasons+=("conflit avec main")
+    if [ "$comments" -eq 1 ]; then
+        reasons+=("1 commentaire")
+    elif [ "$comments" -gt 1 ]; then
+        reasons+=("$comments commentaires")
+    fi
+    if [ "${#reasons[@]}" -eq 0 ]; then
+        report "$line"
+        continue
+    fi
+    reason=$(IFS=,; echo "${reasons[*]}")
+    reason=${reason//,/, }
+    if [ "$active" -ge "$max" ]; then
+        report "#$number en revue : $reason, retouche en attente (plafond)"
+        continue
+    fi
+    report "#$number en revue : $reason, retouche lancée"
+    launch "$number" "$worktree" || continue
+    change_status "$number" "$STATUS_IN_PROGRESS"
+    active=$((active + 1))
 done
 
 if [ "$dry_run" -eq 0 ]; then
