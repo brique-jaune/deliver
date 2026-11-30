@@ -10,26 +10,47 @@ forbidden_pattern() {
     echo "$joined|$board"
 }
 
-plugin_files() {
+# The README names the plugin's own repository so that its install lines can be
+# copied as they are (issue #3). Only that exact reference is tolerated, and only
+# in the README: any other mention stays forbidden.
+install_repository() {
+    echo "brique""-jaune/deliver"
+}
+
+listed_files() {
     {
-        git -C "$PLUGIN_DIR" ls-files
-        git -C "$PLUGIN_DIR" ls-files --others --exclude-standard
+        git -C "$1" ls-files
+        git -C "$1" ls-files --others --exclude-standard
     } | sort -u
 }
 
-test_no_file_names_the_original_project() {
-    local pattern file hits=""
+checked_content() {
+    local dir=$1 file=$2
+    if [[ "$file" == README.md ]]; then
+        # Only a whole reference goes: a longer name such as `<repo>-infra` stays
+        # visible, and a space keeps the text around it from joining into a word.
+        sed -E "s#$(install_repository)([^[:alnum:]_-]|\$)# \\1#g" "$dir/$file"
+    else
+        cat "$dir/$file"
+    fi
+}
+
+neutrality_hits() {
+    local dir=$1 pattern file line hits=""
     pattern=$(forbidden_pattern)
     while read -r file; do
-        [[ -n "$file" && -f "$PLUGIN_DIR/$file" ]] || continue
-        if grep -qiE -- "$pattern" "$PLUGIN_DIR/$file"; then
-            hits="$hits $file:$(grep -niE -- "$pattern" "$PLUGIN_DIR/$file" | head -n 1 | cut -d: -f1)"
-        fi
+        [[ -n "$file" && -f "$dir/$file" ]] || continue
+        line=$(checked_content "$dir" "$file" | grep -niE -- "$pattern" | head -n 1 | cut -d: -f1)
+        [[ -n "$line" ]] && hits="$hits $file:$line"
         if grep -qiE -- "$pattern" <<< "$file"; then
             hits="$hits $file(nom)"
         fi
-    done <<< "$(plugin_files)"
-    assert_eq "" "$hits" "fichiers à neutraliser"
+    done <<< "$(listed_files "$dir")"
+    echo "$hits"
+}
+
+test_no_file_names_the_original_project() {
+    assert_eq "" "$(neutrality_hits "$PLUGIN_DIR")" "fichiers à neutraliser"
 }
 
 test_pattern_catches_each_forbidden_word() {
@@ -42,6 +63,26 @@ test_pattern_catches_each_forbidden_word() {
         grep -qiE -- "$pattern" <<< "$sample" && fail "« $sample » détecté à tort"
     done
     return 0
+}
+
+test_readme_may_name_only_the_install_repository() {
+    local dir="$SANDBOX/neutral" repo
+    repo=$(install_repository)
+    git init -q "$dir"
+    mkdir -p "$dir/docs"
+    printf 'claude plugin marketplace add %s --scope user\n"repo": "%s" }\nLe dépôt `%s` est privé, voir %s.\n%s\n' \
+        "$repo" "$repo" "$repo" "$repo" "$repo" > "$dir/README.md"
+    assert_eq "" "$(neutrality_hits "$dir")" "README qui cite le dépôt d'installation"
+
+    printf 'voir %s\n' "brique""-jaune/autre" >> "$dir/README.md"
+    printf '%s\n' "$repo" > "$dir/docs/notes.md"
+    assert_eq " README.md:5 docs/notes.md:1" "$(neutrality_hits "$dir")" "autres mentions"
+    printf '%s\n' "$repo" > "$dir/README.md"
+    printf '%sables\n' "$repo" >> "$dir/README.md"
+    assert_eq " README.md:2 docs/notes.md:1" "$(neutrality_hits "$dir")" "nom qui prolonge le dépôt"
+    printf '%s\n' "$repo" > "$dir/README.md"
+    printf '%s-infra\n' "$repo" >> "$dir/README.md"
+    assert_eq " README.md:2 docs/notes.md:1" "$(neutrality_hits "$dir")" "dépôt voisin"
 }
 
 run_tests

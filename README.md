@@ -10,7 +10,7 @@ Dans le `.claude/settings.json` du dépôt cible :
 {
   "extraKnownMarketplaces": {
     "deliver": {
-      "source": { "source": "github", "repo": "<propriétaire>/deliver" }
+      "source": { "source": "github", "repo": "brique-jaune/deliver" }
     }
   },
   "enabledPlugins": {
@@ -22,13 +22,13 @@ Dans le `.claude/settings.json` du dépôt cible :
 Et, sur la machine qui fait tourner la boucle, installer aussi le plugin au niveau de l'utilisateur, dans Claude Code (`/plugin install deliver@deliver`, portée « user ») ou en ligne de commande :
 
 ```
-claude plugin marketplace add <propriétaire>/deliver --scope user
+claude plugin marketplace add brique-jaune/deliver --scope user
 claude plugin install deliver@deliver --scope user
 ```
 
 L'installation au niveau de l'utilisateur rend `/deliver:manual` connu de toute session, quel que soit le `.claude/settings.json` de la branche où elle s'ouvre. Sans elle, une session lancée ou reprise dans un worktree dont la branche n'active pas encore le plugin (partie de la branche par défaut avant sa configuration) ne connaît pas `/deliver:manual`.
 
-Prérequis sur la machine : `bash`, `git`, `jq`, `flock`, `gh` (connecté, avec le scope `project` : `gh auth refresh -s project`) et `claude`.
+Prérequis sur la machine : `bash`, `git`, `jq`, `flock`, `gh` (connecté, avec le scope `project` : `gh auth refresh -s project`) et `claude`. Le dépôt `brique-jaune/deliver` est privé : `git` doit pouvoir le cloner sur chaque machine qui ajoute la marketplace, y compris par le `.claude/settings.json` du dépôt cible (clé SSH, ou `gh auth login` puis `gh auth setup-git` ; une variable `GITHUB_TOKEN` seule ne suffit pas), sinon l'ajout de la marketplace échoue.
 
 ### Migration depuis des skills locales
 
