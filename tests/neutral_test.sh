@@ -27,7 +27,9 @@ listed_files() {
 checked_content() {
     local dir=$1 file=$2
     if [[ "$file" == README.md ]]; then
-        sed "s#$(install_repository)##g" "$dir/$file"
+        # Only a whole reference goes: a longer name such as `<repo>-infra` stays
+        # visible, and a space keeps the text around it from joining into a word.
+        sed -E "s#$(install_repository)([^[:alnum:]_-]|\$)# \\1#g" "$dir/$file"
     else
         cat "$dir/$file"
     fi
@@ -64,17 +66,23 @@ test_pattern_catches_each_forbidden_word() {
 }
 
 test_readme_may_name_only_the_install_repository() {
-    local dir
-    dir=$(mktemp -d)
+    local dir="$SANDBOX/neutral" repo
+    repo=$(install_repository)
     git init -q "$dir"
     mkdir -p "$dir/docs"
-    printf 'claude plugin marketplace add %s --scope user\n' "$(install_repository)" > "$dir/README.md"
+    printf 'claude plugin marketplace add %s --scope user\n"repo": "%s" }\nLe dépôt `%s` est privé, voir %s.\n%s\n' \
+        "$repo" "$repo" "$repo" "$repo" "$repo" > "$dir/README.md"
     assert_eq "" "$(neutrality_hits "$dir")" "README qui cite le dépôt d'installation"
 
-    printf 'ok\nvoir %s\n' "brique""-jaune/autre" >> "$dir/README.md"
-    printf '%s\n' "$(install_repository)" > "$dir/docs/notes.md"
-    assert_eq " README.md:3 docs/notes.md:1" "$(neutrality_hits "$dir")" "autres mentions"
-    rm -rf "$dir"
+    printf 'voir %s\n' "brique""-jaune/autre" >> "$dir/README.md"
+    printf '%s\n' "$repo" > "$dir/docs/notes.md"
+    assert_eq " README.md:5 docs/notes.md:1" "$(neutrality_hits "$dir")" "autres mentions"
+    printf '%s\n' "$repo" > "$dir/README.md"
+    printf '%sables\n' "$repo" >> "$dir/README.md"
+    assert_eq " README.md:2 docs/notes.md:1" "$(neutrality_hits "$dir")" "nom qui prolonge le dépôt"
+    printf '%s\n' "$repo" > "$dir/README.md"
+    printf '%s-infra\n' "$repo" >> "$dir/README.md"
+    assert_eq " README.md:2 docs/notes.md:1" "$(neutrality_hits "$dir")" "dépôt voisin"
 }
 
 run_tests
