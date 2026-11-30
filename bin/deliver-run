@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+if [ "$#" -lt 1 ] || [ -z "$1" ]; then
+    echo "usage : deliver-run <nom> [arguments…]" >&2
+    exit 1
+fi
+name="$1"
+shift
+
+load_config || exit 1
+command=$(jq -r --arg name "$name" '.commands[$name] // ""' <<< "$DELIVER_CONFIG_JSON")
+if [ -z "$command" ]; then
+    echo "commande $name non configurée" >&2
+    exit 3
+fi
+if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
+    echo "deliver-run : $PWD n'est pas dans un dépôt Git" >&2
+    exit 1
+fi
+DELIVER_ROOT=$(main_root) || DELIVER_ROOT=$top
+DELIVER_WORKTREE=$top
+export DELIVER_ROOT DELIVER_WORKTREE
+cd "$top"
+exec bash -c "$command" deliver "$@"

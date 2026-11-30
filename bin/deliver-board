@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+usage() {
+    cat >&2 <<'USAGE'
+usage : deliver-board projects <propriétaire>
+        deliver-board create <propriétaire> <titre> [<dépôt>]
+        deliver-board field <propriétaire> <numéro> [<champ>]
+        deliver-board add-options <propriétaire> <numéro> <champ> <nom>…
+USAGE
+    exit 1
+}
+
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
+single_select_field() {
+    local owner="$1" number="$2" field="$3" fields
+    fields=$(gh project field-list "$number" --owner "$owner" --format json) \
+        || fail "projet $number de $owner illisible ($SCOPE_HINT)."
+    jq -ce --arg field "$field" \
+        'first(.fields[]? | select(.name == $field and .type == "ProjectV2SingleSelectField")) | {id, name, options: [.options[]? | {id, name}]}' \
+        <<< "$fields" 2>/dev/null \
+        || fail "champ à choix unique « $field » absent du projet $number de $owner."
+}
+
+projects() {
+    [ "$#" -eq 1 ] || usage
+    local output
+    output=$(gh project list --owner "$1" --format json --limit 1000) \
+        || fail "projets de $1 illisibles ($SCOPE_HINT)."
+    jq -c '[.projects[]? | {number, title, url}]' <<< "$output"
+}
+
+create() {
+    [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage
+    local owner="$1" title="$2" repo="${3:-}" output number url
+    output=$(gh project create --owner "$owner" --title "$title" --format json) \
+        || fail "création du projet « $title » de $owner en échec ($SCOPE_HINT)."
+    number=$(jq -r '.number // empty' <<< "$output")
+    url=$(jq -r '.url // empty' <<< "$output")
+    [ -n "$number" ] || fail "création du projet « $title » de $owner : réponse inattendue."
+    if [ -n "$repo" ] && ! gh project link "$number" --owner "$owner" --repo "$repo" > /dev/null; then
+        fail "projet $number de $owner créé ($url), mais son lien au dépôt $repo a échoué."
+    fi
+    jq -cn --argjson number "$number" --arg url "$url" '{number: $number, url: $url}'
+}
+
+field() {
+    [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage
+    single_select_field "$1" "$2" "${3:-Status}"
+}
+
+add_options() {
+    [ "$#" -ge 4 ] || usage
+    local owner="$1" number="$2" name="$3" current field_id options wanted added body result
+    shift 3
+    current=$(single_select_field "$owner" "$number" "$name")
+    field_id=$(jq -r .id <<< "$current")
+    options=$(gh api graphql \
+        -f query='query($id: ID!) { node(id: $id) { ... on ProjectV2SingleSelectField { options { id name color description } } } }' \
+        -f id="$field_id") \
+        || fail "options du champ « $name » illisibles ($SCOPE_HINT)."
+    jq -e '.data.node.options | type == "array"' <<< "$options" > /dev/null 2>&1 \
+        || fail "options du champ « $name » : réponse inattendue."
+    wanted=$(printf '%s\n' "$@" | jq -R . | jq -cs .)
+    added=$(jq -c --argjson wanted "$wanted" \
+        '[.data.node.options[].name] as $present | reduce $wanted[] as $item ([]; if $item == "" or any($present[]; . == $item) or any(.[]; . == $item) then . else . + [$item] end)' \
+        <<< "$options")
+    if [ "$added" = "[]" ]; then
+        echo "$current"
+        return
+    fi
+    body=$(jq -c --arg field "$field_id" --argjson added "$added" '{
+        query: "mutation($input: UpdateProjectV2FieldInput!) { updateProjectV2Field(input: $input) { projectV2Field { ... on ProjectV2SingleSelectField { id name options { id name } } } } }",
+        variables: {input: {
+            fieldId: $field,
+            singleSelectOptions: ([.data.node.options[] | {id, name, color, description: (.description // "")}] + [$added[] | {name: ., color: "GRAY", description: ""}])
+        }}
+    }' <<< "$options")
+    result=$(gh api graphql --input - <<< "$body") \
+        || fail "ajout des options au champ « $name » en échec ($SCOPE_HINT)."
+    jq -ce '.data.updateProjectV2Field.projectV2Field | {id, name, options: [.options[] | {id, name}]}' <<< "$result" 2>/dev/null \
+        || fail "ajout des options au champ « $name » : réponse inattendue."
+}
+
+command="${1:-}"
+[ "$#" -gt 0 ] && shift
+case "$command" in
+    projects) projects "$@" ;;
+    create) create "$@" ;;
+    field) field "$@" ;;
+    add-options) add_options "$@" ;;
+    *) usage ;;
+esac

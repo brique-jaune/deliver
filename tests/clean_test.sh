@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# shellcheck source=tests/helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
+
+CLEAN="$BIN_DIR/deliver-clean"
+
+assert_removed() {
+    [ -d "$1" ] && fail "worktree $1 encore présent"
+    git -C "$SANDBOX/main" rev-parse --verify --quiet "$2" > /dev/null && fail "branche $2 encore présente"
+    return 0
+}
+
+assert_kept() {
+    [ -d "$1" ] || fail "worktree $1 supprimé"
+}
+
+done_issues() {
+    local column="${DONE_COLUMN:-Done}" json='[' first=1 number
+    for number in "$@"; do
+        [ "$first" -eq 1 ] || json="$json,"
+        json="$json{\"id\":\"PVTI_$number\",\"content\":{\"type\":\"Issue\",\"number\":$number,\"repository\":\"acme/widgets\"},\"status\":\"$column\"}"
+        first=0
+    done
+    stub_repo
+    stub_output gh.project-item-list "{\"items\":$json],\"totalCount\":$#}"
+}
+
+test_done_issue_worktree_is_removed() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    done_issues 12 68
+    output=$("$CLEAN")
+    assert_contains "$(stub_log)" "gh project item-list 7 --owner acme --format json --limit 1000 --query is:issue repo:acme/widgets status:Done" "requête"
+    assert_contains "$(stub_log)" "teardown $worktree @$worktree" "teardown dans le worktree"
+    assert_contains "$output" "supprimé deliver-68 (issue en « Done »)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-68
+}
+
+test_done_column_comes_from_config() {
+    local worktree output
+    custom_columns
+    config_set '.statuses.done = "Livré en prod"'
+    worktree=$(add_worktree deliver-68)
+    DONE_COLUMN="Livré en prod" done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$(stub_log)" "--query is:issue repo:acme/widgets status:\"Livré en prod\"" "requête"
+    assert_contains "$output" "supprimé deliver-68 (issue en « Livré en prod »)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-68
+}
+
+test_teardown_failure_keeps_the_worktree() {
+    local worktree output
+    config_set '.commands.teardown = "exit 1"'
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$output" "gardé deliver-68 : teardown en échec" "compte rendu"
+    assert_not_contains "$output" "supprimé" "aucune suppression"
+    assert_kept "$worktree"
+    git -C "$SANDBOX/main" rev-parse --verify --quiet worktree-deliver-68 > /dev/null || fail "branche supprimée"
+}
+
+test_missing_teardown_still_removes() {
+    local worktree output
+    config_set 'del(.commands.teardown)'
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$output" "supprimé deliver-68 (issue en « Done »)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-68
+}
+
+test_teardown_receives_the_worktree_and_its_environment() {
+    local worktree
+    config_set '.commands.teardown = "echo \"env $1 $DELIVER_ROOT $DELIVER_WORKTREE\" >> \"$STUB_LOG\""'
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    "$CLEAN" > /dev/null
+    assert_contains "$(stub_log)" "env $worktree $SANDBOX/main $worktree" "arguments et environnement"
+}
+
+test_invalid_config_removes_nothing() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    config_set '.board.number = "sept"'
+    output=$("$CLEAN" 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "board.number" "erreur"
+    assert_contains "$output" "Lance /deliver:setup pour configurer ce dépôt." "renvoi"
+    assert_kept "$worktree"
+}
+
+test_in_review_worktree_with_merged_pr_is_kept() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    done_issues 12
+    stub_output gh.pr-list MERGED
+    stub_output gh.issue-view-68 CLOSED
+    "$CLEAN"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
+test_done_lookup_failure_removes_nothing() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    stub_repo
+    stub_exit gh.project-item-list 1
+    output=$("$CLEAN" 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "gh auth refresh -s project" "piste"
+    assert_not_contains "$(stub_log)" "teardown" "aucun teardown"
+    assert_kept "$worktree"
+}
+
+test_topic_worktree_with_merged_pr_is_removed() {
+    local worktree output
+    worktree=$(add_worktree deliver-auth-fix)
+    stub_output gh.pr-list MERGED
+    output=$("$CLEAN")
+    assert_not_contains "$(stub_log)" "gh project" "aucune lecture du projet"
+    assert_contains "$output" "supprimé deliver-auth-fix (PR fusionnée)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-auth-fix
+}
+
+test_topic_worktree_with_closed_pr_is_removed() {
+    local worktree output
+    worktree=$(add_worktree deliver-auth-fix)
+    stub_output gh.pr-list CLOSED
+    output=$("$CLEAN")
+    assert_contains "$output" "supprimé deliver-auth-fix (PR fermée)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-auth-fix
+}
+
+test_dirty_worktree_is_kept() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    echo travail > "$worktree/notes.txt"
+    done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$output" "changements non commités" "compte rendu"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
+test_worktree_with_session_is_kept() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    stub_output claude.agents "[{\"pid\":1,\"cwd\":\"$worktree\",\"kind\":\"background\",\"sessionId\":\"s1\",\"status\":\"idle\"}]"
+    "$CLEAN"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
+test_topic_worktree_without_pr_is_kept() {
+    local worktree
+    worktree=$(add_worktree deliver-auth-fix)
+    "$CLEAN"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
+test_other_worktrees_are_ignored() {
+    local worktree
+    worktree=$(add_worktree feat-something)
+    stub_output gh.pr-list MERGED
+    "$CLEAN"
+    assert_kept "$worktree"
+}
+
+test_unexpected_agents_shape_aborts() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    stub_output claude.agents '{"agents":[]}'
+    "$CLEAN" 2>&1
+    assert_eq "1" "$?" "code de sortie"
+    assert_not_contains "$(stub_log)" "teardown" "aucun teardown"
+    assert_kept "$worktree"
+}
+
+test_session_without_cwd_is_tolerated() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    stub_output claude.agents "[{\"kind\":\"interactive\"},{\"cwd\":\"$worktree\",\"kind\":\"interactive\"}]"
+    "$CLEAN"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
+test_unpushed_commits_are_kept() {
+    local worktree output
+    worktree=$(add_worktree deliver-68 fix/board-timeout)
+    echo change > "$worktree/change.txt"
+    git -C "$worktree" add change.txt
+    git -C "$worktree" -c user.email=t@t.test -c user.name=T commit -q -m change
+    done_issues 68
+    stub_output gh.pr-list MERGED
+    output=$("$CLEAN")
+    assert_contains "$output" "commits non poussés" "compte rendu"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
+test_unpushed_commits_matching_the_pr_are_removed() {
+    local worktree head
+    worktree=$(add_worktree deliver-68 fix/board-timeout)
+    echo change > "$worktree/change.txt"
+    git -C "$worktree" add change.txt
+    git -C "$worktree" -c user.email=t@t.test -c user.name=T commit -q -m change
+    head=$(git -C "$worktree" rev-parse HEAD)
+    done_issues 68
+    stub_output gh.pr-list "OPEN $head"
+    "$CLEAN"
+    assert_removed "$worktree" fix/board-timeout
+}
+
+test_locked_worktree_is_removed() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    git -C "$SANDBOX/main" worktree lock "$worktree"
+    done_issues 68
+    "$CLEAN"
+    assert_removed "$worktree" worktree-deliver-68
+}
+
+test_standalone_clean_waits_for_no_tick() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
+    flock -n 8
+    output=$("$CLEAN")
+    exec 8>&-
+    assert_contains "$output" "passage déjà en cours" "compte rendu"
+    assert_not_contains "$(stub_log)" "teardown" "aucun teardown"
+    assert_kept "$worktree"
+}
+
+run_tests

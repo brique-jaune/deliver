@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+load_config || exit 1
+root=$(main_root)
+take_lock
+sessions=$(sessions_json) || {
+    echo "ménage annulé : « claude agents --json » a échoué ou n'a pas rendu une liste, aucun worktree supprimé." >&2
+    exit 1
+}
+done_numbers=""
+done_loaded=0
+
+pr_state=""
+pr_head=""
+
+read_pr() {
+    local branch
+    branch=$(worktree_branch "$1")
+    read -r pr_state pr_head <<< "$(gh pr list --head "$branch" --state all --json state,headRefOid --jq '.[0] | "\(.state) \(.headRefOid)"' 2>/dev/null 9>&- || true)" || true
+}
+
+load_done_numbers() {
+    [ "$done_loaded" -eq 1 ] && return 0
+    local numbers
+    if ! numbers=$(done_issue_numbers); then
+        echo "ménage interrompu : lecture des issues « $STATUS_DONE » du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT)." >&2
+        exit 1
+    fi
+    done_numbers=" $(tr '\n' ' ' <<< "$numbers") "
+    done_loaded=1
+}
+
+teardown() {
+    local code=0
+    (cd "$1" && "$DELIVER_BIN/deliver-run" teardown "$1") > /dev/null 2>&1 9>&- || code=$?
+    [ "$code" -eq 0 ] || [ "$code" -eq 3 ]
+}
+
+while read -r worktree; do
+    [ -n "$worktree" ] || continue
+    name=$(basename "$worktree")
+    issue=$(worktree_issue "$worktree")
+    current=$(session_for "$sessions" "$worktree") || exit 1
+    if [ -n "$current" ]; then
+        continue
+    fi
+    if [ -n "$(git -C "$worktree" status --porcelain)" ]; then
+        echo "gardé $name : changements non commités"
+        continue
+    fi
+    read_pr "$worktree"
+    if [ -n "$(git -C "$worktree" log --oneline HEAD --not --remotes)" ] && [ "$pr_head" != "$(git -C "$worktree" rev-parse HEAD)" ]; then
+        echo "gardé $name : commits non poussés"
+        continue
+    fi
+    reason=""
+    if [ -n "$issue" ]; then
+        load_done_numbers
+        [[ "$done_numbers" == *" $issue "* ]] && reason="issue en « $STATUS_DONE »"
+    else
+        case "$pr_state" in
+            MERGED) reason="PR fusionnée" ;;
+            CLOSED) reason="PR fermée" ;;
+        esac
+    fi
+    [ -n "$reason" ] || continue
+    branch=$(worktree_branch "$worktree")
+    if ! teardown "$worktree"; then
+        echo "gardé $name : teardown en échec"
+        continue
+    fi
+    git -C "$root" worktree unlock "$worktree" > /dev/null 2>&1 || true
+    if ! git -C "$root" worktree remove "$worktree"; then
+        echo "gardé $name : suppression du worktree en échec"
+        continue
+    fi
+    git -C "$root" branch -D "$branch" > /dev/null
+    echo "supprimé $name ($reason)"
+done <<< "$(delivery_worktrees)"

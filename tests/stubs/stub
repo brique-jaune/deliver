@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+tool=$(basename "$0")
+printf '%s %s @%s\n' "$tool" "$*" "$PWD" >> "$STUB_LOG"
+if [ -e "/proc/$$/fd/9" ]; then
+    echo "fd9-inherited $tool $*" >> "$STUB_LOG"
+fi
+if [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ]; then
+    echo "lock-flag-inherited $tool $*" >> "$STUB_LOG"
+fi
+previous=""
+for arg in "$@"; do
+    if [ "$previous" = "--input" ] && [ "$arg" = "-" ]; then
+        printf 'stdin %s %s\n' "$tool" "$(cat)" >> "$STUB_LOG"
+    fi
+    previous=$arg
+done
+keys=()
+words=()
+for arg in "$@"; do
+    case "$arg" in
+        -*) break ;;
+    esac
+    words+=("$arg")
+    [ "${#words[@]}" -ge 3 ] && break
+done
+for ((count = ${#words[@]}; count >= 0; count--)); do
+    key=$tool
+    if [ "$count" -gt 0 ]; then
+        joined=$(IFS=-; echo "${words[*]:0:count}")
+        key="$tool.$joined"
+    fi
+    keys+=("$key")
+done
+for key in "${keys[@]}"; do
+    calls=0
+    [ -f "$STUB_DIR/$key.calls" ] && calls=$(cat "$STUB_DIR/$key.calls")
+    sequenced="$STUB_DIR/$key.$((calls + 1))"
+    if [ -f "$sequenced.out" ] || [ -f "$sequenced.exit" ]; then
+        echo $((calls + 1)) > "$STUB_DIR/$key.calls"
+        [ -f "$sequenced.out" ] && cat "$sequenced.out"
+        [ -f "$sequenced.exit" ] && exit "$(cat "$sequenced.exit")"
+        exit 0
+    fi
+    if [ -f "$STUB_DIR/$key.out" ] || [ -f "$STUB_DIR/$key.exit" ]; then
+        [ -f "$STUB_DIR/$key.out" ] && cat "$STUB_DIR/$key.out"
+        [ -f "$STUB_DIR/$key.exit" ] && exit "$(cat "$STUB_DIR/$key.exit")"
+        exit 0
+    fi
+done
+exit 0

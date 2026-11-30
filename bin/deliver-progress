@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+marker='<!-- deliver:progress -->'
+
+if [ "$#" -ne 2 ]; then
+    echo "usage : deliver-progress <numéro d'issue> <fichier du corps>" >&2
+    exit 1
+fi
+number="$1"
+file="$2"
+case "$number" in
+    '' | *[!0-9]*)
+        echo "numéro d'issue invalide : $number" >&2
+        exit 1
+        ;;
+esac
+if [ ! -r "$file" ]; then
+    echo "fichier illisible : $file" >&2
+    exit 1
+fi
+
+body=$(cat "$file")
+case "$body" in
+    "$marker"*) ;;
+    *) body="$marker
+$body" ;;
+esac
+stamp=$(TZ=Europe/Paris date +%H:%M)
+body="$body
+
+_Mis à jour à $stamp (heure de Paris)._"
+
+if ! ids=$(gh api "repos/{owner}/{repo}/issues/$number/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id"); then
+    echo "suivi de #$number non écrit : lecture des commentaires en échec." >&2
+    exit 1
+fi
+id=$(printf '%s\n' "$ids" | sed '/^$/d' | tail -n 1)
+
+if [ -n "$id" ]; then
+    gh api -X PATCH "repos/{owner}/{repo}/issues/comments/$id" -f body="$body" > /dev/null \
+        || { echo "suivi de #$number non écrit : modification du commentaire $id en échec." >&2; exit 1; }
+else
+    gh api -X POST "repos/{owner}/{repo}/issues/$number/comments" -f body="$body" > /dev/null \
+        || { echo "suivi de #$number non écrit : création du commentaire en échec." >&2; exit 1; }
+fi
+echo "suivi de #$number à jour ($stamp)"
