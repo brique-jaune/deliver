@@ -58,7 +58,7 @@ Avec jira, chaque rôle prend le nom d'un statut des colonnes du board : propose
 
 ## 5. Assignee
 
-Tickets que la boucle lance : tout le monde (recommandé, clé `assignee` absente), moi (`@me`), ou une personne ; rejoué, la valeur actuelle en premier. Une personne : avec github, son login ; avec jira, `deliver-board jira-users <site> <recherche>` propose les comptes (`accountId`, `displayName`), et l'`accountId` choisi est écrit. Le filtre ne vaut que pour le lancement : le ménage voit tous les tickets terminés.
+Tickets que la boucle lance : tout le monde (recommandé, clé `assignee` absente), moi (`@me`), ou une personne ; rejoué, la valeur actuelle en premier. Une personne : avec github, son login ; avec jira, `deliver-board jira-users <site> <recherche>` propose les comptes (`accountId`, `displayName`), et l'`accountId` choisi est écrit. Avec github, un login ou `@me` seulement (`deliver-config check` refuse le reste). Le filtre ne vaut que pour lancer une nouvelle livraison : une livraison commencée continue si son ticket change d'assignee.
 
 ## 6. Commandes et conventions
 

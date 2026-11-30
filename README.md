@@ -128,9 +128,9 @@ Avec JIRA, `tracker`, `board` et les noms de `statuses` changent ; ici, avec `as
 | `branchPrefixes` | non | `["feat", "fix", "chore", "docs", "refactor"]` | préfixes de branche permis (`type/sujet-court`) |
 | `language` | non | `fr` | langue des textes ; seul `fr` existe |
 
-Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. `assignee`, s'il est là, est une chaîne non vide, sans guillemet droit non plus. Toute autre clé de `commands` doit être une chaîne.
+Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. `assignee`, s'il est là, est un login GitHub ou `@me` avec GitHub, une chaîne non vide sans guillemet droit avec JIRA. Toute autre clé de `commands` doit être une chaîne.
 
-Avec JIRA, chaque nom de `statuses` est celui d'un statut JIRA affiché dans une colonne du board : poser une colonne, c'est faire la transition vers ce statut. Le filtre d'`assignee` ne vaut que pour le lancement : le ménage voit tous les tickets terminés.
+Avec JIRA, chaque nom de `statuses` est celui d'un statut JIRA affiché dans une colonne du board : poser une colonne, c'est faire la transition vers ce statut. Le filtre d'`assignee` ne vaut que pour lancer une nouvelle livraison : une livraison déjà commencée continue (pause, reprise, revue, ménage) même si son ticket change d'assignee.
 
 ### JIRA
 
@@ -139,7 +139,7 @@ Les identifiants vivent dans l'environnement de la machine qui fait tourner la b
 - `JIRA_API_TOKEN` (obligatoire) ;
 - `JIRA_EMAIL` : présent, authentification de base `email:jeton` (JIRA Cloud) ; absent, jeton personnel en `Authorization: Bearer` (JIRA Data Center).
 
-Le plugin ne crée ni board, ni colonne, ni statut JIRA : `/deliver:setup` lit le board et dit de créer dans JIRA ce qui manque. Les commentaires partent en texte brut. La colonne `done` est posée par l'humain ou par une automatisation JIRA, pas par la fusion de la PR.
+Le plugin ne crée ni board, ni colonne, ni statut JIRA : `/deliver:setup` lit le board et dit de créer dans JIRA ce qui manque. Les commentaires partent en texte brut. Le marqueur d'un commentaire (`<!-- deliver:… -->`) n'est pas écrit dans son texte, que le format de JIRA pourrait altérer, mais dans une propriété du commentaire (`deliver`) ; `deliver-issue view` et `deliver-progress` le remettent en tête du corps à la lecture. La colonne `done` est posée par l'humain ou par une automatisation JIRA, pas par la fusion de la PR.
 
 ### Identifiant d'un ticket
 
@@ -188,7 +188,7 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 | `deliver-status <id> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur le ticket : GitHub, en ajoutant l'issue au board au besoin ; JIRA, par la transition vers ce statut |
 | `deliver-status --check` | vérifie que le board est lisible et qu'il a les cinq colonnes (GitHub : options du champ de statut ; JIRA : statuts des colonnes du board) |
 | `deliver-clean` | ménage des worktrees `deliver-*` terminés |
-| `deliver-issue view <id>` | lit un ticket : JSON `{"id", "ref", "title", "url", "body", "comments": [{"author", "trusted", "body"}]}` ; `trusted` vaut vrai pour un auteur `OWNER`, `MEMBER` ou `COLLABORATOR` (GitHub), toujours (JIRA : commenter demande déjà l'accès au projet) |
+| `deliver-issue view <id>` | lit un ticket : JSON `{"id", "ref", "title", "url", "body", "comments": [{"author", "trusted", "body"}]}` ; `trusted` vaut vrai pour un auteur `OWNER`, `MEMBER` ou `COLLABORATOR` (GitHub), ou qui a le droit de faire passer les tickets du projet d'un statut à l'autre (JIRA : permission `TRANSITION_ISSUES`, celle qu'il faut pour remettre le ticket dans la colonne `ready` ; un client ou un compte qui peut seulement commenter n'est pas fiable) |
 | `deliver-issue comment <id> <fichier>` | poste le fichier en commentaire du ticket |
 | `deliver-progress <id> <fichier>` | écrit ou réécrit le commentaire de suivi du ticket (`<!-- deliver:progress -->`) |
 | `deliver-board projects \| create \| field \| add-options` | aides GitHub de `/deliver:setup` (projets d'un propriétaire, création et lien au dépôt, options du champ de statut, ajout d'options en gardant leurs identifiants) |

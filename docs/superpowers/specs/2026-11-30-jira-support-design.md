@@ -29,7 +29,7 @@ Nouvelles clés de `.claude/deliver.json` :
 | `board.statusField` | non, `github` seulement | `Status` | inchangé |
 | `assignee` | non | absent | GitHub : login, ou `@me` ; JIRA : `accountId`, ou `@me` |
 
-Avec `jira`, `statuses.<rôle>` porte le **nom d'un statut JIRA** affiché dans une colonne du board : poser une colonne, c'est faire la transition vers ce statut. Les règles actuelles s'appliquent aux deux systèmes (cinq noms distincts, sans guillemet droit). `assignee` : chaîne non vide sans guillemet droit.
+Avec `jira`, `statuses.<rôle>` porte le **nom d'un statut JIRA** affiché dans une colonne du board : poser une colonne, c'est faire la transition vers ce statut. Les règles actuelles s'appliquent aux deux systèmes (cinq noms distincts, sans guillemet droit). `assignee` : login GitHub ou `@me` avec `github`, chaîne non vide sans guillemet droit avec `jira`.
 
 Identifiants JIRA dans l'environnement, jamais dans le fichier versionné :
 
@@ -58,7 +58,9 @@ Chaque opération se décline selon `tracker` :
 | commenter | `gh issue comment --body-file` | `POST /rest/api/2/issue/<clé>/comment` |
 | suivi (`deliver-progress`) | inchangé | liste des commentaires, `PUT …/comment/<id>` du dernier qui commence par le marqueur, sinon `POST` |
 
-Le filtre d'assignee ne s'applique qu'au tri de `deliver-tick` : le ménage voit tous les tickets terminés, pour ne pas garder le worktree d'un ticket réassigné.
+Le filtre d'assignee ne choisit que les nouvelles livraisons : `deliver-tick` lit tous les tickets, puis, à part, ceux de l'assignee (même lecture avec le filtre). Une livraison commencée continue (pause, reprise, revue, ménage) si son ticket change d'assignee.
+
+Commentaires JIRA : le marqueur `<!-- deliver:… -->` d'un commentaire voyage dans une propriété du commentaire (`deliver`, `{"marker": "<nom>"}`), que le format wiki n'altère pas, et la lecture (`expand=properties`) le remet en tête du corps. Un commentaire est fiable si son auteur a la permission `TRANSITION_ISSUES` sur le projet (`GET /rest/api/2/user/permission/search`).
 
 Appels JIRA : une seule fonction, `jira_api <méthode> <chemin> [corps JSON sur l'entrée]`, sur `curl -sS --fail-with-body`, qui lit le site dans la configuration (ou dans l'argument `<site>` des aides du setup). Une erreur HTTP, une réponse non JSON ou une clé attendue absente font échouer la lecture, et le passage s'arrête sans rien changer, comme avec GitHub.
 
@@ -66,10 +68,10 @@ Appels JIRA : une seule fonction, `jira_api <méthode> <chemin> [corps JSON sur 
 
 - `deliver-config` : nouvelles règles de validation ; `deliver-config get .tracker` rend `github` par défaut.
 - `deliver-status <id> <rôle>` : accepte l'identifiant du système configuré. `--check` avec JIRA : board lisible (`GET /rest/agile/1.0/board/<id>/configuration`), et les cinq statuts présents dans ses colonnes (identifiants des statuts des colonnes, noms par `GET /rest/api/2/status`).
-- `deliver-issue view <id>` (nouveau) : JSON `{"id", "ref", "title", "url", "body", "comments": [{"author", "trusted", "body"}]}`. `trusted` : GitHub, association `OWNER`, `MEMBER` ou `COLLABORATOR` ; JIRA, toujours vrai (commenter demande déjà l'accès au projet).
+- `deliver-issue view <id>` (nouveau) : JSON `{"id", "ref", "title", "url", "body", "comments": [{"author", "trusted", "body"}]}`. `trusted` : GitHub, association `OWNER`, `MEMBER` ou `COLLABORATOR` ; JIRA, auteur qui a la permission `TRANSITION_ISSUES` sur le projet (celle qu'il faut pour remettre le ticket en `ready`).
 - `deliver-issue comment <id> <fichier>` (nouveau) : poste le fichier en commentaire.
 - `deliver-progress <id> <fichier>` : les deux systèmes.
-- `deliver-tick`, `deliver-clean` : identifiants en chaîne, sessions et commandes par `issue_ref`, commentaire `<!-- deliver:stalled -->` par la couche tickets, filtre d'assignee au tri.
+- `deliver-tick`, `deliver-clean` : identifiants en chaîne, sessions et commandes par `issue_ref`, commentaire `<!-- deliver:stalled -->` par la couche tickets, filtre d'assignee aux seuls lancements, sessions comptées seulement si leur nom porte un identifiant du système configuré.
 - `deliver-board` (aides du setup, sans configuration) : `jira-boards <site> <projet>` (`GET /rest/agile/1.0/board?projectKeyOrId=`, `[{id, name, type}]`), `jira-columns <site> <board>` (`[{name, statuses: [noms]}]`), `jira-users <site> <recherche>` (`GET /rest/api/2/user/search?query=`, `[{accountId, displayName}]`).
 
 ## Skills
