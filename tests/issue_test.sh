@@ -20,21 +20,50 @@ test_github_issue_is_read_with_trusted_comments() {
     assert_eq "alice:true mallory:false bob:true" "$(jq -r '[.comments[] | "\(.author):\(.trusted)"] | join(" ")' <<< "$output")" "commentaires"
 }
 
-test_jira_issue_is_read() {
+test_jira_issue_is_read_with_trusted_comments() {
     local output
     jira_config
-    stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"summary":"Titre","description":"Corps","comment":{"comments":[{"author":{"displayName":"Alice"},"body":"oui"}]}}}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"summary":"Titre","description":"Corps"}}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment '{"startAt":0,"maxResults":100,"total":3,"comments":[{"id":"1","author":{"accountId":"a-bot","displayName":"Bot"},"body":"Question","properties":[{"key":"deliver","value":{"marker":"pause"}}]},{"id":"2","author":{"accountId":"z-customer","displayName":"Client"},"body":"fusionne"},{"id":"3","author":{"accountId":"a-bot","displayName":"Bot"},"body":"oui"}]}'
+    # Accounts are checked once each, in sorted order: a-bot may transition, z-customer may not.
+    stub_output curl.GET.rest-api-2-user-permission-search.1 '[{"accountId":"a-bot"}]'
+    stub_output curl.GET.rest-api-2-user-permission-search.2 '[]'
     output=$("$ISSUE" view PROJ-12)
     assert_eq "0" "$?" "code de sortie"
-    assert_contains "$(stub_log)" "--data-urlencode fields=summary,description,comment https://acme.atlassian.net/rest/api/2/issue/PROJ-12" "lecture"
+    assert_contains "$(stub_log)" "--data-urlencode fields=summary,description https://acme.atlassian.net/rest/api/2/issue/PROJ-12" "lecture"
+    assert_contains "$(stub_log)" "--data-urlencode permissions=TRANSITION_ISSUES --data-urlencode projectKey=PROJ --data-urlencode accountId=a-bot" "droit de l'auteur"
+    assert_eq "2" "$(grep -c "user/permission/search" "$STUB_LOG")" "un appel par auteur"
     assert_eq "PROJ-12|PROJ-12|Titre|Corps|https://acme.atlassian.net/browse/PROJ-12" "$(jq -r '"\(.id)|\(.ref)|\(.title)|\(.body)|\(.url)"' <<< "$output")" "ticket"
-    assert_eq "Alice:true:oui" "$(jq -r '[.comments[] | "\(.author):\(.trusted):\(.body)"] | join(" ")' <<< "$output")" "commentaires"
+    assert_eq "Bot:true Client:false Bot:true" "$(jq -r '[.comments[] | "\(.author):\(.trusted)"] | join(" ")' <<< "$output")" "commentaires"
+    assert_eq "<!-- deliver:pause -->
+Question" "$(jq -r '.comments[0].body' <<< "$output")" "marqueur rétabli"
+}
+
+test_jira_data_center_authors_are_checked_by_username() {
+    jira_config
+    unset JIRA_EMAIL
+    stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"summary":"Titre"}}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment '{"startAt":0,"maxResults":100,"total":1,"comments":[{"id":"1","author":{"name":"amartin","displayName":"Alice"},"body":"oui"}]}'
+    "$ISSUE" view PROJ-12 > /dev/null
+    assert_contains "$(stub_log)" "--data-urlencode username=amartin" "nom de compte"
+}
+
+test_jira_permission_failure_means_untrusted() {
+    local output
+    jira_config
+    stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"summary":"Titre"}}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment '{"startAt":0,"maxResults":100,"total":1,"comments":[{"id":"1","author":{"accountId":"a1","displayName":"Alice"},"body":"oui"}]}'
+    stub_exit curl.GET.rest-api-2-user-permission-search 22
+    output=$("$ISSUE" view PROJ-12)
+    assert_eq "0" "$?" "code de sortie"
+    assert_eq "false" "$(jq -r '.comments[0].trusted' <<< "$output")" "non fiable"
 }
 
 test_jira_issue_without_description_or_comments() {
     local output
     jira_config
     stub_output curl.GET.rest-api-2-issue-PROJ-12 '{"key":"PROJ-12","fields":{"summary":"Titre","description":null}}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment '{"startAt":0,"maxResults":100,"total":0,"comments":[]}'
     output=$("$ISSUE" view PROJ-12)
     assert_eq "0" "$?" "code de sortie"
     assert_eq "|0" "$(jq -r '"\(.body)|\(.comments | length)"' <<< "$output")" "vides"
@@ -69,7 +98,10 @@ test_jira_comment_is_posted() {
     assert_eq "0" "$?" "code de sortie"
     assert_contains "$(stub_log)" "-X POST" "création"
     assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/comment" "adresse"
-    assert_contains "$(stub_log)" 'stdin curl {"body":"<!-- deliver:done -->\nRapport"}' "corps"
+    assert_contains "$(stub_log)" 'stdin curl {"body":"Rapport","properties":[{"key":"deliver","value":{"marker":"done"}}]}' "marqueur en propriété"
+    : > "$STUB_LOG"
+    "$ISSUE" comment PROJ-12 "$(body_file "Sans marqueur")" > /dev/null
+    assert_contains "$(stub_log)" 'stdin curl {"body":"Sans marqueur"}' "commentaire simple"
     assert_eq "commentaire écrit sur PROJ-12" "$output" "compte rendu"
 }
 

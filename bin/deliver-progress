@@ -34,28 +34,12 @@ body="$body
 
 _Mis à jour à $stamp (heure de Paris)._"
 
-# Ids of the ticket's progress comments, oldest first, every page read.
-jira_progress_ids() {
-    local start=0 page count total
-    while :; do
-        page=$(jira_api GET "/rest/api/2/issue/$number/comment" --get \
-            --data-urlencode "startAt=$start" --data-urlencode "maxResults=100") || return 1
-        jq -e '(.comments | type) == "array"' <<< "$page" > /dev/null 2>&1 || return 1
-        jq -r --arg marker "$marker" '.comments[] | select((.body | type) == "string" and (.body | startswith($marker))) | .id | tostring' <<< "$page"
-        count=$(jq '.comments | length' <<< "$page")
-        total=$(jq '.total // 0 | if type == "number" then . else 0 end' <<< "$page")
-        start=$((start + count))
-        if [ "$count" -eq 0 ] || [ "$start" -ge "$total" ]; then
-            return 0
-        fi
-    done
-}
-
 if [ "$TRACKER" = jira ]; then
-    if ! ids=$(jira_progress_ids); then
+    if ! comments=$(jira_comments "$number"); then
         echo "suivi de $ref non écrit : lecture des commentaires en échec ($SCOPE_HINT)." >&2
         exit 1
     fi
+    ids=$(jq -r --arg marker "$marker" 'select(.body | startswith($marker)) | .id' <<< "$comments")
 else
     if ! ids=$(gh api "repos/{owner}/{repo}/issues/$number/comments" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id"); then
         echo "suivi de $ref non écrit : lecture des commentaires en échec." >&2
@@ -65,7 +49,7 @@ fi
 id=$(printf '%s\n' "$ids" | sed '/^$/d' | tail -n 1)
 
 if [ "$TRACKER" = jira ]; then
-    payload=$(jq -cn --arg body "$body" '{body: $body}')
+    payload=$(jira_comment_payload "$body")
     if [ -n "$id" ]; then
         jira_send PUT "/rest/api/2/issue/$number/comment/$id" "$payload" > /dev/null \
             || { echo "suivi de $ref non écrit : modification du commentaire $id en échec." >&2; exit 1; }

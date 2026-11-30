@@ -64,15 +64,18 @@ test_jira_first_update_creates_the_progress_comment() {
     assert_eq "0" "$?" "code de sortie"
     assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/comment" "recherche"
     assert_contains "$(stub_log)" "-X POST" "création"
-    assert_contains "$(stub_log)" 'stdin curl {"body":"<!-- deliver:progress -->\n### Suivi de la livraison' "corps"
+    assert_contains "$(stub_log)" "--data-urlencode expand=properties" "propriétés lues"
+    assert_contains "$(stub_log)" 'stdin curl {"body":"### Suivi de la livraison' "corps sans marqueur"
+    assert_contains "$(stub_log)" '"properties":[{"key":"deliver","value":{"marker":"progress"}}]}' "marqueur en propriété"
     assert_not_contains "$(stub_log)" "-X PUT" "aucune modification"
     assert_contains "$output" "suivi de PROJ-12" "compte rendu"
 }
 
 test_jira_later_update_edits_the_last_progress_comment() {
+    local marked='"properties":[{"key":"deliver","value":{"marker":"progress"}}]'
     jira_config
-    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment.1 '{"startAt":0,"maxResults":2,"total":3,"comments":[{"id":"10","body":"<!-- deliver:progress -->\nancien"},{"id":"11","body":"autre"}]}'
-    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment.2 '{"startAt":2,"maxResults":2,"total":3,"comments":[{"id":"12","body":"<!-- deliver:progress -->\nrécent"}]}'
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment.1 "{\"startAt\":0,\"maxResults\":2,\"total\":4,\"comments\":[{\"id\":\"10\",\"body\":\"ancien\",$marked},{\"id\":\"11\",\"body\":\"autre\"}]}"
+    stub_output curl.GET.rest-api-2-issue-PROJ-12-comment.2 "{\"startAt\":2,\"maxResults\":2,\"total\":4,\"comments\":[{\"id\":\"12\",\"body\":\"récent\",$marked},{\"id\":\"13\",\"body\":\"autre\"}]}"
     "$PROGRESS" PROJ-12 "$(body_file '### Suivi')" > /dev/null
     assert_eq "0" "$?" "code de sortie"
     assert_contains "$(stub_log)" "--data-urlencode startAt=2" "deuxième page"

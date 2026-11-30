@@ -367,18 +367,81 @@ set_status() {
     gh project item-edit "$BOARD_NUMBER" --owner "$BOARD_OWNER" --url "$url" --field "$STATUS_FIELD" --value "$status" > /dev/null 9>&-
 }
 
+# JIRA renders comment bodies as wiki markup, which may alter a "<!-- deliver:… -->"
+# marker. The marker therefore travels as a comment property ("deliver", value
+# {marker}) and is put back at the head of the body when comments are read.
+
+# jira_comment_payload <body>: the comment to send, a leading marker line moved
+# into the "deliver" property.
+jira_comment_payload() {
+    jq -cn --arg body "$1" '
+        ($body | split("\n")) as $lines
+        | if ($lines[0] | test("^<!-- deliver:[a-z]+ -->$")) then
+            {body: ($lines[1:] | join("\n")), properties: [{key: "deliver", value: {marker: ($lines[0] | ltrimstr("<!-- deliver:") | rtrimstr(" -->"))}}]}
+        else
+            {body: $body}
+        end'
+}
+
+# jira_comments <key>: the ticket's comments, oldest first, one per line, as
+# {id, author, authorId, body}, every page read and markers put back.
+jira_comments() {
+    local start=0 page count total
+    while :; do
+        page=$(jira_api GET "/rest/api/2/issue/$1/comment" --get --data-urlencode "expand=properties" \
+            --data-urlencode "startAt=$start" --data-urlencode "maxResults=100") || return 1
+        jq -e '(.comments | type) == "array"' <<< "$page" > /dev/null 2>&1 || return 1
+        jq -c '.comments[] | select(type == "object")
+            | (first(.properties[]? | select(.key == "deliver") | .value.marker | strings | select(test("^[a-z]+$"))) // null) as $marker
+            | {
+                id: (.id | tostring),
+                author: (.author.displayName // .author.name // ""),
+                authorId: (.author.accountId // .author.name // ""),
+                body: ((if $marker then "<!-- deliver:\($marker) -->\n" else "" end) + (.body // "" | if type == "string" then . else "" end))
+            }' <<< "$page"
+        count=$(jq '.comments | length' <<< "$page")
+        total=$(jq '.total // 0 | if type == "number" then . else 0 end' <<< "$page")
+        start=$((start + count))
+        if [ "$count" -eq 0 ] || [ "$start" -ge "$total" ]; then
+            return 0
+        fi
+    done
+}
+
+# jira_may_transition <account>: whether the account may transition the project's
+# issues, as a collaborator who could move the ticket back to ready. JIRA Cloud
+# names it by accountId, Data Center by username. An error answers no.
+jira_may_transition() {
+    local parameter=username output
+    [ -n "${JIRA_EMAIL:-}" ] && parameter=accountId
+    output=$(jira_api GET "/rest/api/2/user/permission/search" --get \
+        --data-urlencode "permissions=TRANSITION_ISSUES" --data-urlencode "projectKey=$JIRA_PROJECT" \
+        --data-urlencode "$parameter=$1" 2>/dev/null) || return 1
+    jq -e 'type == "array" and length > 0' <<< "$output" > /dev/null 2>&1
+}
+
 # issue_view <id>: the ticket as {id, ref, title, url, body, comments: [{author, trusted, body}]}.
 # A comment is trusted when its author may answer for the repository: owner, member
-# or collaborator on GitHub; anyone who can comment on JIRA, which already takes
-# access to the project.
+# or collaborator on GitHub; on JIRA, an account that may transition the project's
+# issues (a customer or an outsider who can only comment is not).
 issue_view() {
     local output
     if [ "$TRACKER" = jira ]; then
-        output=$(jira_api GET "/rest/api/2/issue/$1" --get --data-urlencode "fields=summary,description,comment") || return 1
-        jq -ce --arg id "$1" --arg url "$BOARD_SITE/browse/$1" '{
-            id: $id, ref: $id, title: (.fields.summary // ""), url: $url, body: (.fields.description // ""),
-            comments: [(.fields.comment.comments // [])[] | {author: (.author.displayName // .author.name // ""), trusted: true, body: (.body // "")}]
-        }' <<< "$output" 2>/dev/null
+        local comments authors trusted='[]' author
+        output=$(jira_api GET "/rest/api/2/issue/$1" --get --data-urlencode "fields=summary,description") || return 1
+        jq -e '(.fields | type) == "object"' <<< "$output" > /dev/null 2>&1 || return 1
+        comments=$(jira_comments "$1") || return 1
+        authors=$(jq -r 'select(.authorId != "") | .authorId' <<< "$comments" | sort -u)
+        while read -r author; do
+            [ -n "$author" ] || continue
+            if jira_may_transition "$author"; then
+                trusted=$(jq -c --arg author "$author" '. + [$author]' <<< "$trusted")
+            fi
+        done <<< "$authors"
+        jq -ces --arg id "$1" --arg url "$BOARD_SITE/browse/$1" --argjson trusted "$trusted" '.[0] as $issue | {
+            id: $id, ref: $id, title: ($issue.fields.summary // ""), url: $url, body: ($issue.fields.description // ""),
+            comments: [.[1:][] | {author, trusted: (.authorId as $author | $trusted | index($author) != null), body}]
+        }' <<< "$output"$'\n'"$comments" 2>/dev/null
         return
     fi
     output=$(gh issue view "$1" --json number,title,body,url,comments 9>&-) || return 1
@@ -391,7 +454,7 @@ issue_view() {
 # issue_comment <id> <body>
 issue_comment() {
     if [ "$TRACKER" = jira ]; then
-        jira_send POST "/rest/api/2/issue/$1/comment" "$(jq -cn --arg body "$2" '{body: $body}')" > /dev/null
+        jira_send POST "/rest/api/2/issue/$1/comment" "$(jira_comment_payload "$2")" > /dev/null
         return
     fi
     gh issue comment "$1" --body "$2" > /dev/null 9>&-

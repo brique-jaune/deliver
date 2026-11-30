@@ -758,7 +758,7 @@ test_jira_stalled_session_is_stopped_with_a_comment() {
     assert_contains "$(stub_log)" "claude stop a1" "arrêt"
     assert_contains "$(stub_log)" 'stdin curl {"transition":{"id":"41"}}' "colonne besoin d'un humain"
     assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/comment" "commentaire"
-    assert_contains "$(stub_log)" 'stdin curl {"body":"<!-- deliver:stalled -->' "marqueur"
+    assert_contains "$(stub_log)" '"properties":[{"key":"deliver","value":{"marker":"stalled"}}]}' "marqueur"
     assert_contains "$output" "PROJ-12 bloquée depuis 45 min : arrêtée, Needs human" "compte rendu"
 }
 
