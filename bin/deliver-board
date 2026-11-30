@@ -10,6 +10,9 @@ usage : deliver-board projects <propriétaire>
         deliver-board create <propriétaire> <titre> [<dépôt>]
         deliver-board field <propriétaire> <numéro> [<champ>]
         deliver-board add-options <propriétaire> <numéro> <champ> <nom>…
+        deliver-board jira-boards <site> <projet>
+        deliver-board jira-columns <site> <board>
+        deliver-board jira-users <site> <recherche>
 USAGE
     exit 1
 }
@@ -89,6 +92,59 @@ add_options() {
         || fail "ajout des options au champ « $name » : réponse inattendue."
 }
 
+# The JIRA helpers run before any configuration: the site comes as an argument.
+jira_site() {
+    local site="${1%/}"
+    [[ "$site" =~ ^https?://[^/\"[:space:]]+(/[^\"[:space:]]*)?$ ]] || fail "site JIRA invalide : $1 (https://… attendu)."
+    [ -n "${JIRA_API_TOKEN:-}" ] || fail "JIRA_API_TOKEN absent de l'environnement ($JIRA_HINT)."
+    BOARD_SITE=$site
+}
+
+jira_boards() {
+    [ "$#" -eq 2 ] || usage
+    jira_site "$1"
+    local project="$2" start=0 all='[]' page
+    while :; do
+        page=$(jira_api GET "/rest/agile/1.0/board" --get --data-urlencode "projectKeyOrId=$project" \
+            --data-urlencode "startAt=$start" --data-urlencode "maxResults=50") \
+            || fail "boards du projet JIRA $project illisibles ($JIRA_HINT)."
+        jq -e '(.values | type) == "array"' <<< "$page" > /dev/null 2>&1 \
+            || fail "boards du projet JIRA $project : réponse inattendue."
+        all=$(jq -c --argjson all "$all" '$all + [.values[] | {id, name, type}]' <<< "$page")
+        if [ "$(jq '.isLast != false or (.values | length) == 0' <<< "$page")" = true ]; then
+            break
+        fi
+        start=$((start + $(jq '.values | length' <<< "$page")))
+    done
+    echo "$all"
+}
+
+jira_columns() {
+    [ "$#" -eq 2 ] || usage
+    jira_site "$1"
+    local board="$2" configuration names
+    configuration=$(jira_api GET "/rest/agile/1.0/board/$board/configuration") \
+        || fail "board $board illisible ($JIRA_HINT)."
+    names=$(jira_api GET "/rest/api/2/status") \
+        || fail "statuts JIRA illisibles ($JIRA_HINT)."
+    jq -ce --argjson names "$names" \
+        '[.columnConfig.columns[] | {name, statuses: [.statuses[]?.id as $id | $names[] | select(.id == $id) | .name]}]' \
+        <<< "$configuration" 2>/dev/null \
+        || fail "board $board : réponse inattendue."
+}
+
+jira_users() {
+    [ "$#" -eq 2 ] || usage
+    jira_site "$1"
+    local output parameter=username
+    # JIRA Cloud (basic authentication) searches by query, Data Center by username.
+    [ -n "${JIRA_EMAIL:-}" ] && parameter=query
+    output=$(jira_api GET "/rest/api/2/user/search" --get --data-urlencode "$parameter=$2") \
+        || fail "recherche de comptes JIRA en échec ($JIRA_HINT)."
+    jq -ce '[.[] | {accountId: (.accountId // .name), displayName}]' <<< "$output" 2>/dev/null \
+        || fail "recherche de comptes JIRA : réponse inattendue."
+}
+
 command="${1:-}"
 [ "$#" -gt 0 ] && shift
 case "$command" in
@@ -96,5 +152,8 @@ case "$command" in
     create) create "$@" ;;
     field) field "$@" ;;
     add-options) add_options "$@" ;;
+    jira-boards) jira_boards "$@" ;;
+    jira-columns) jira_columns "$@" ;;
+    jira-users) jira_users "$@" ;;
     *) usage ;;
 esac

@@ -236,10 +236,10 @@ jira_credentials() {
 }
 
 # jira_api <method> <path> [curl options…]: one call to the JIRA REST API of the
-# configured site (JIRA_SITE overrides it). The token goes through a curl config
-# read from a file descriptor, never as a visible argument.
+# site in BOARD_SITE. The token goes through a curl config read from a file
+# descriptor, never as a visible argument.
 jira_api() {
-    local method="$1" path="$2" site="${JIRA_SITE:-$BOARD_SITE}"
+    local method="$1" path="$2" site="$BOARD_SITE"
     shift 2
     if [ -z "${JIRA_API_TOKEN:-}" ]; then
         echo "JIRA_API_TOKEN absent de l'environnement." >&2

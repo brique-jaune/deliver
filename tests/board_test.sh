@@ -140,4 +140,64 @@ test_usage_is_shown_on_bad_arguments() {
     assert_eq "" "$(stub_log)" "aucun appel"
 }
 
+test_jira_boards_of_a_project_are_listed() {
+    local output
+    export JIRA_API_TOKEN=secret-token
+    stub_output curl.GET.rest-agile-1.0-board.1 '{"startAt":0,"maxResults":1,"isLast":false,"values":[{"id":12,"name":"PROJ board","type":"scrum","self":"x"}]}'
+    stub_output curl.GET.rest-agile-1.0-board.2 '{"startAt":1,"maxResults":1,"isLast":true,"values":[{"id":13,"name":"Kanban","type":"kanban"}]}'
+    output=$("$BOARD" jira-boards https://acme.atlassian.net/ PROJ)
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$(stub_log)" "--data-urlencode projectKeyOrId=PROJ --data-urlencode startAt=0" "première page"
+    assert_contains "$(stub_log)" "--data-urlencode startAt=1" "deuxième page"
+    assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/agile/1.0/board" "site sans / final"
+    assert_eq '[{"id":12,"name":"PROJ board","type":"scrum"},{"id":13,"name":"Kanban","type":"kanban"}]' "$output" "sortie"
+}
+
+test_jira_columns_name_their_statuses() {
+    local output
+    export JIRA_API_TOKEN=secret-token
+    stub_output curl.GET.rest-agile-1.0-board-12-configuration '{"columnConfig":{"columns":[{"name":"To do","statuses":[{"id":"1"}]},{"name":"Doing","statuses":[{"id":"2"},{"id":"3"}]},{"name":"Empty","statuses":[]}]}}'
+    stub_output curl.GET.rest-api-2-status '[{"id":"1","name":"Ready"},{"id":"2","name":"In progress"},{"id":"3","name":"Needs human"}]'
+    output=$("$BOARD" jira-columns https://acme.atlassian.net 12)
+    assert_eq "0" "$?" "code de sortie"
+    assert_eq '[{"name":"To do","statuses":["Ready"]},{"name":"Doing","statuses":["In progress","Needs human"]},{"name":"Empty","statuses":[]}]' "$output" "sortie"
+}
+
+test_jira_users_are_searched() {
+    local output
+    export JIRA_API_TOKEN=secret-token JIRA_EMAIL=bot@example.test
+    stub_output curl.GET.rest-api-2-user-search '[{"accountId":"5b10","displayName":"Alice Martin","active":true}]'
+    output=$("$BOARD" jira-users https://acme.atlassian.net "alice")
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$(stub_log)" "--data-urlencode query=alice" "recherche JIRA Cloud"
+    assert_eq '[{"accountId":"5b10","displayName":"Alice Martin"}]' "$output" "sortie"
+}
+
+test_jira_users_of_data_center_are_searched_by_name() {
+    local output
+    export JIRA_API_TOKEN=secret-token
+    stub_output curl.GET.rest-api-2-user-search '[{"name":"amartin","displayName":"Alice Martin"}]'
+    output=$("$BOARD" jira-users https://jira.acme.test "alice")
+    assert_contains "$(stub_log)" "--data-urlencode username=alice" "recherche JIRA Data Center"
+    assert_eq '[{"accountId":"amartin","displayName":"Alice Martin"}]' "$output" "sortie"
+}
+
+test_jira_helpers_report_failures() {
+    local output
+    output=$("$BOARD" jira-boards https://acme.atlassian.net PROJ 2>&1)
+    assert_eq "1" "$?" "sans jeton"
+    assert_contains "$output" "JIRA_API_TOKEN" "piste"
+    export JIRA_API_TOKEN=secret-token
+    output=$("$BOARD" jira-boards acme.atlassian.net PROJ 2>&1)
+    assert_eq "1" "$?" "site invalide"
+    assert_contains "$output" "site JIRA invalide" "message"
+    stub_exit curl.GET.rest-agile-1.0-board-12-configuration 22
+    output=$("$BOARD" jira-columns https://acme.atlassian.net 12 2>&1)
+    assert_eq "1" "$?" "board illisible"
+    assert_contains "$output" "board 12 illisible" "message"
+    output=$("$BOARD" jira-columns https://acme.atlassian.net 2>&1)
+    assert_eq "1" "$?" "arguments"
+    assert_contains "$output" "usage" "usage"
+}
+
 run_tests
