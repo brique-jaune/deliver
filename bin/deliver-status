@@ -9,7 +9,7 @@ statuses=("$STATUS_READY" "$STATUS_IN_PROGRESS" "$STATUS_NEEDS_HUMAN" "$STATUS_I
 
 if [ "${1:-}" = "--check" ]; then
     checked=("${statuses[@]}" "$STATUS_DONE")
-    if ! fields=$(gh project field-list "$BOARD_NUMBER" --owner "$BOARD_OWNER" --format json 2>/dev/null); then
+    if ! fields=$(gh project field-list "$BOARD_NUMBER" --owner "$BOARD_OWNER" --format json --limit 100 2>/dev/null); then
         echo "projet $BOARD_NUMBER de $BOARD_OWNER illisible ($SCOPE_HINT)." >&2
         exit 1
     fi

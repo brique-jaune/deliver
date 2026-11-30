@@ -34,10 +34,13 @@ load_done_numbers() {
     done_loaded=1
 }
 
+teardown_reason=""
+
 teardown() {
-    local code=0
-    (cd "$1" && "$DELIVER_BIN/deliver-run" teardown "$1") > /dev/null 2>&1 9>&- || code=$?
-    [ "$code" -eq 0 ] || [ "$code" -eq 3 ]
+    local code=0 errors
+    errors=$(loop_run "$1" teardown "$1" 2>&1 > /dev/null) || code=$?
+    teardown_reason=$(grep -v '^[[:space:]]*$' <<< "$errors" | tail -n 1 || true)
+    [ "$code" -eq 0 ] || [ "$code" -eq 78 ]
 }
 
 while read -r worktree; do
@@ -70,7 +73,7 @@ while read -r worktree; do
     [ -n "$reason" ] || continue
     branch=$(worktree_branch "$worktree")
     if ! teardown "$worktree"; then
-        echo "gardé $name : teardown en échec"
+        echo "gardé $name : teardown en échec${teardown_reason:+ ($teardown_reason)}"
         continue
     fi
     git -C "$root" worktree unlock "$worktree" > /dev/null 2>&1 || true

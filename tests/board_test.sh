@@ -59,6 +59,7 @@ test_field_is_described() {
     fields
     output=$("$BOARD" field acme 7)
     assert_eq "0" "$?" "code de sortie"
+    assert_contains "$(stub_log)" "gh project field-list 7 --owner acme --format json --limit 100" "lecture de tous les champs"
     assert_eq '{"id":"F2","name":"Status","options":[{"id":"o1","name":"Todo"},{"id":"o2","name":"Done"}]}' "$output" "champ Status"
     output=$("$BOARD" field acme 7 Size)
     assert_eq '{"id":"F3","name":"Size","options":[{"id":"s1","name":"S"}]}' "$output" "champ nommé"

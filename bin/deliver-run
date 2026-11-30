@@ -15,7 +15,7 @@ load_config || exit 1
 command=$(jq -r --arg name "$name" '.commands[$name] // ""' <<< "$DELIVER_CONFIG_JSON")
 if [ -z "$command" ]; then
     echo "commande $name non configurée" >&2
-    exit 3
+    exit 78
 fi
 if ! top=$(git rev-parse --show-toplevel 2>/dev/null); then
     echo "deliver-run : $PWD n'est pas dans un dépôt Git" >&2

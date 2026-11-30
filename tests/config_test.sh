@@ -103,7 +103,19 @@ test_defaults_fill_missing_keys() {
     assert_eq "fr" "$("$CONFIG_BIN" get .language)" "language"
     assert_eq "[]" "$("$CONFIG_BIN" get '.conventions | tojson')" "conventions"
     assert_eq "[]" "$("$CONFIG_BIN" get '.taskWorktreeLinks | tojson')" "taskWorktreeLinks"
-    assert_eq "[]" "$("$CONFIG_BIN" get '.branchPrefixes | tojson')" "branchPrefixes"
+    assert_eq '["feat","fix","chore","docs","refactor"]' "$("$CONFIG_BIN" get '.branchPrefixes | tojson')" "branchPrefixes"
+}
+
+test_double_quotes_in_board_names_are_refused() {
+    assert_invalid '.board.statusField = "Mon \"statut\""' "board.statusField"
+    assert_invalid '.statuses.done = "Fini \"pour de bon\""' "statuses.done"
+    assert_invalid '.statuses.ready = "\"Ready\""' "statuses.ready"
+}
+
+test_percent_in_column_names_is_accepted() {
+    config_set '.statuses.done = "100%done" | .board.statusField = "État %s"'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "code de sortie"
 }
 
 test_partial_loop_keeps_other_defaults() {

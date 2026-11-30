@@ -15,14 +15,7 @@ assert_kept() {
 }
 
 done_issues() {
-    local column="${DONE_COLUMN:-Done}" json='[' first=1 number
-    for number in "$@"; do
-        [ "$first" -eq 1 ] || json="$json,"
-        json="$json{\"id\":\"PVTI_$number\",\"content\":{\"type\":\"Issue\",\"number\":$number,\"repository\":\"acme/widgets\"},\"status\":\"$column\"}"
-        first=0
-    done
-    stub_repo
-    stub_output gh.project-item-list "{\"items\":$json],\"totalCount\":$#}"
+    stub_items "${DONE_COLUMN:-Done}" "$@"
 }
 
 test_done_issue_worktree_is_removed() {
@@ -30,7 +23,7 @@ test_done_issue_worktree_is_removed() {
     worktree=$(add_worktree deliver-68)
     done_issues 12 68
     output=$("$CLEAN")
-    assert_contains "$(stub_log)" "gh project item-list 7 --owner acme --format json --limit 1000 --query is:issue repo:acme/widgets status:Done" "requête"
+    assert_contains "$(stub_log)" "$(items_call 'is:issue repo:acme/widgets "Status":"Done"')" "requête"
     assert_contains "$(stub_log)" "teardown $worktree @$worktree" "teardown dans le worktree"
     assert_contains "$output" "supprimé deliver-68 (issue en « Done »)" "compte rendu"
     assert_removed "$worktree" worktree-deliver-68
@@ -43,21 +36,72 @@ test_done_column_comes_from_config() {
     worktree=$(add_worktree deliver-68)
     DONE_COLUMN="Livré en prod" done_issues 68
     output=$("$CLEAN")
-    assert_contains "$(stub_log)" "--query is:issue repo:acme/widgets status:\"Livré en prod\"" "requête"
+    assert_contains "$(stub_log)" "$(items_call 'is:issue repo:acme/widgets "Étape":"Livré en prod"' Étape)" "requête"
     assert_contains "$output" "supprimé deliver-68 (issue en « Livré en prod »)" "compte rendu"
     assert_removed "$worktree" worktree-deliver-68
 }
 
+test_done_column_with_percent_is_queried_verbatim() {
+    local worktree output
+    config_set '.statuses.done = "100%done"'
+    worktree=$(add_worktree deliver-68)
+    DONE_COLUMN="100%done" done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$(stub_log)" "$(items_call 'is:issue repo:acme/widgets "Status":"100%done"')" "requête"
+    assert_contains "$output" "supprimé deliver-68 (issue en « 100%done »)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-68
+}
+
+test_done_items_of_another_column_are_kept() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    DONE_COLUMN="In review" done_issues 68
+    "$CLEAN"
+    assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
+    assert_kept "$worktree"
+}
+
 test_teardown_failure_keeps_the_worktree() {
+    local worktree output
+    config_set '.commands.teardown = "echo étape 1 >&2; echo; echo \"volume occupé\" >&2; echo >&2; exit 1"'
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$output" "gardé deliver-68 : teardown en échec (volume occupé)" "compte rendu"
+    assert_not_contains "$output" "supprimé" "aucune suppression"
+    assert_kept "$worktree"
+    git -C "$SANDBOX/main" rev-parse --verify --quiet worktree-deliver-68 > /dev/null || fail "branche supprimée"
+}
+
+test_silent_teardown_failure_gives_no_reason() {
     local worktree output
     config_set '.commands.teardown = "exit 1"'
     worktree=$(add_worktree deliver-68)
     done_issues 68
     output=$("$CLEAN")
+    assert_eq "gardé deliver-68 : teardown en échec" "$output" "compte rendu"
+}
+
+test_teardown_exiting_3_keeps_the_worktree() {
+    local worktree output
+    config_set '.commands.teardown = "exit 3"'
+    worktree=$(add_worktree deliver-68)
+    done_issues 68
+    output=$("$CLEAN")
     assert_contains "$output" "gardé deliver-68 : teardown en échec" "compte rendu"
-    assert_not_contains "$output" "supprimé" "aucune suppression"
     assert_kept "$worktree"
-    git -C "$SANDBOX/main" rev-parse --verify --quiet worktree-deliver-68 > /dev/null || fail "branche supprimée"
+}
+
+test_teardown_uses_the_main_repository_config() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    mkdir -p "$worktree/.claude"
+    jq '.commands.teardown = "echo branch-teardown >> \"$STUB_LOG\""' "$CONFIG" > "$worktree/.claude/deliver.json"
+    done_issues 68
+    output=$("$CLEAN")
+    assert_contains "$(stub_log)" "teardown $worktree @$worktree" "teardown du dépôt principal"
+    assert_not_contains "$(stub_log)" "branch-teardown" "teardown de la branche ignoré"
+    assert_contains "$output" "supprimé deliver-68" "compte rendu"
 }
 
 test_missing_teardown_still_removes() {
@@ -106,7 +150,7 @@ test_done_lookup_failure_removes_nothing() {
     local worktree output
     worktree=$(add_worktree deliver-68)
     stub_repo
-    stub_exit gh.project-item-list 1
+    stub_exit gh.api-graphql 1
     output=$("$CLEAN" 2>&1)
     assert_eq "1" "$?" "code de sortie"
     assert_contains "$output" "gh auth refresh -s project" "piste"
@@ -119,7 +163,7 @@ test_topic_worktree_with_merged_pr_is_removed() {
     worktree=$(add_worktree deliver-auth-fix)
     stub_output gh.pr-list MERGED
     output=$("$CLEAN")
-    assert_not_contains "$(stub_log)" "gh project" "aucune lecture du projet"
+    assert_not_contains "$(stub_log)" "gh api graphql" "aucune lecture du projet"
     assert_contains "$output" "supprimé deliver-auth-fix (PR fusionnée)" "compte rendu"
     assert_removed "$worktree" worktree-deliver-auth-fix
 }

@@ -12,20 +12,21 @@ DELIVER_DEFAULTS='
 | .commands //= {}
 | .conventions //= []
 | .taskWorktreeLinks //= []
-| .branchPrefixes //= []
+| .branchPrefixes //= ["feat", "fix", "chore", "docs", "refactor"]
 | .language //= "fr"'
 
 DELIVER_VALIDATION='
 def at(f): try f catch null;
 def filled: type == "string" and length > 0;
+def name: filled and (contains("\"") | not);
 def positive: type == "number" and . == floor and . > 0;
 def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
 def roles: ["ready", "inProgress", "needsHuman", "inReview", "done"];
 check(.board.owner; filled; "board.owner : chaîne non vide attendue"),
 check(.board.number; positive; "board.number : entier positif attendu"),
-check(.board.statusField; filled; "board.statusField : chaîne non vide attendue"),
-(roles[] as $role | check(.statuses[$role]; filled; "statuses.\($role) : chaîne non vide attendue")),
+check(.board.statusField; name; "board.statusField : chaîne non vide sans guillemet droit (\") attendue"),
+(roles[] as $role | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
 ((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
 check(.loop.interval; type == "string" and test("^[0-9]+[smhd]$"); "loop.interval : durée au format de /loop attendue (5m, 1h…)"),
@@ -152,36 +153,67 @@ worktree_branch() {
     git -C "$1" rev-parse --abbrev-ref HEAD
 }
 
+PROJECT_ITEMS_QUERY='query($owner: String!, $number: Int!, $field: String!, $filter: String!, $endCursor: String) {
+  repositoryOwner(login: $owner) {
+    ... on ProjectV2Owner {
+      projectV2(number: $number) {
+        items(first: 100, after: $endCursor, query: $filter) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            content { __typename ... on Issue { number repository { nameWithOwner } } }
+            fieldValueByName(name: $field) { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+          }
+        }
+      }
+    }
+  }
+}'
+
+filter_text() {
+    printf '"%s"' "${1//\"/}"
+}
+
 project_items() {
-    local format="$1" repo query output
+    local filter="$1" repo output
     repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner 9>&-) || return 1
     [ -n "$repo" ] || return 1
-    # shellcheck disable=SC2059
-    printf -v query "$format" "repo:$repo"
-    output=$(gh project item-list "$BOARD_NUMBER" --owner "$BOARD_OWNER" --format json --limit 1000 --query "$query" 9>&-) || return 1
-    jq -e '.items | type == "array"' <<< "$output" > /dev/null 2>&1 || return 1
-    jq -c --arg repo "$repo" \
-        '[.items[] | select(type == "object" and (.content | type) == "object" and .content.type == "Issue" and .content.repository == $repo and (.content.number | type) == "number") | {number: .content.number, status: (.status // "")}]' \
+    output=$(gh api graphql --paginate -f query="$PROJECT_ITEMS_QUERY" \
+        -f owner="$BOARD_OWNER" -F number="$BOARD_NUMBER" -f field="$STATUS_FIELD" \
+        -f filter="is:issue${filter:+ $filter} repo:$repo${2:+ $2}" 9>&-) || return 1
+    jq -e -s 'length > 0 and all(.[]; (try .data.repositoryOwner.projectV2.items.nodes catch null | type) == "array")' \
+        <<< "$output" > /dev/null 2>&1 || return 1
+    jq -c -s --arg repo "$repo" \
+        '[.[].data.repositoryOwner.projectV2.items.nodes[] | select(type == "object" and (.content | type) == "object" and .content.__typename == "Issue" and (try .content.repository.nameWithOwner catch null) == $repo and (.content.number | type) == "number") | {number: .content.number, status: ((try .fieldValueByName.name catch null) // "" | if type == "string" then . else "" end)}]' \
         <<< "$output"
 }
 
 project_issues() {
-    project_items "is:issue is:open %s"
+    project_items "is:open"
 }
 
 done_issue_numbers() {
-    local items status_query
-    status_query=$STATUS_DONE
-    case "$status_query" in
-        *[[:space:]]*) status_query="\"$status_query\"" ;;
-    esac
-    items=$(project_items "is:issue %s status:$status_query") || return 1
+    local items
+    items=$(project_items "" "$(filter_text "$STATUS_FIELD"):$(filter_text "$STATUS_DONE")") || return 1
     jq -r --arg column "$STATUS_DONE" '[.[] | select(.status == $column) | .number] | unique | .[]' <<< "$items"
+}
+
+loop_run() {
+    local worktree="$1" config
+    shift
+    config=${DELIVER_CONFIG:-}
+    if [ -z "$config" ] && [ -f "$(main_root)/.claude/deliver.json" ]; then
+        config="$(main_root)/.claude/deliver.json"
+    fi
+    (
+        cd "$worktree" || exit 1
+        [ -z "$config" ] || export DELIVER_CONFIG="$config"
+        exec "$DELIVER_BIN/deliver-run" "$@"
+    ) 9>&-
 }
 
 review_url() {
     local output
-    output=$(cd "$1" && "$DELIVER_BIN/deliver-run" reviewUrl "$1" 2>/dev/null 9>&-) || return 0
+    output=$(loop_run "$1" reviewUrl "$1" 2>/dev/null) || return 0
     head -n 1 <<< "$output"
 }
 

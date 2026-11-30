@@ -5,17 +5,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/helpers.sh"
 TICK="$BIN_DIR/deliver-tick"
 
 issues() {
-    local json='[' first=1 spec number status
+    local nodes=() spec number status
     for spec in "$@"; do
         number=${spec%%:*}
         status=Ready
         [ "$spec" != "$number" ] && status=${spec#*:}
-        [ "$first" -eq 1 ] || json="$json,"
-        json="$json{\"id\":\"PVTI_$number\",\"content\":{\"type\":\"Issue\",\"number\":$number,\"repository\":\"acme/widgets\"},\"status\":\"$status\"}"
-        first=0
+        nodes+=("$(item_node "$number" "$status")")
     done
     stub_repo
-    stub_output gh.project-item-list "{\"items\":$json],\"totalCount\":$#}"
+    stub_output gh.api-graphql "$(items_page "${nodes[@]}")"
 }
 
 session() {
@@ -52,7 +50,7 @@ test_custom_columns_come_from_config() {
     sessions "$(session a1 "$worktree" background idle waiting)"
     transcript_aged a1 50
     output=$("$TICK")
-    assert_contains "$(stub_log)" "gh project item-list 12 --owner globex" "projet configuré"
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets" Étape globex 12)" "projet et champ configurés"
     assert_contains "$(stub_log)" "gh project item-edit 12 --owner globex --url https://github.com/acme/widgets/issues/68 --field Étape --value En cours" "colonne en cours"
     assert_contains "$(stub_log)" "--field Étape --value Bloqué" "colonne bloquée"
     assert_contains "$(stub_log)" "remets le ticket en « À faire »" "consigne de reprise"
@@ -228,7 +226,7 @@ test_in_review_without_worktree_is_silent() {
 test_items_of_other_repositories_are_ignored() {
     local output
     stub_repo
-    stub_output gh.project-item-list '{"items":[{"id":"PVTI_1","content":{"type":"Issue","number":68,"repository":"acme/other"},"status":"Ready"},{"id":"PVTI_2","content":{"type":"PullRequest","number":69,"repository":"acme/widgets"},"status":"Ready"},{"id":"PVTI_3","content":{"type":"DraftIssue","title":"idée"},"status":"Ready"}],"totalCount":3}'
+    stub_output gh.api-graphql "$(items_page "$(item_node 68 Ready acme/other)" '{"content":{"__typename":"PullRequest","number":69},"fieldValueByName":{"name":"Ready"}}' '{"content":{"__typename":"DraftIssue"},"fieldValueByName":{"name":"Ready"}}' '{"content":null,"fieldValueByName":null}')"
     output=$("$TICK")
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
     assert_eq "" "$output" "compte rendu"
@@ -237,7 +235,48 @@ test_items_of_other_repositories_are_ignored() {
 test_open_issues_of_the_repository_are_queried() {
     issues 68
     "$TICK" > /dev/null
-    assert_contains "$(stub_log)" "gh project item-list 7 --owner acme --format json --limit 1000 --query is:issue is:open repo:acme/widgets" "requête"
+    assert_contains "$(stub_log)" "gh api graphql --paginate -f query=query(" "requête GraphQL paginée"
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets")" "variables"
+}
+
+test_every_page_of_items_is_read() {
+    local output
+    config_set '.loop.maxParallel = 5'
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "$(item_node 68 Ready)")$(items_page "$(item_node 69 Ready)")"
+    output=$("$TICK")
+    assert_contains "$output" "#68 lancée" "première page"
+    assert_contains "$output" "#69 lancée" "deuxième page"
+}
+
+test_unexpected_page_aborts_tick() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "$(item_node 68 Ready)"){\"data\":{\"repositoryOwner\":{\"projectV2\":null}}}"
+    output=$("$TICK" 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_status_is_read_from_the_configured_field_only() {
+    local output
+    custom_columns
+    stub_repo
+    stub_output gh.api-graphql '{"data":{"repositoryOwner":{"projectV2":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"content":{"__typename":"Issue","number":68,"repository":{"nameWithOwner":"acme/widgets"}},"status":"À faire","fieldValueByName":null}]}}}}}'
+    output=$("$TICK")
+    assert_eq "" "$output" "aucune colonne lue hors du champ"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_review_url_uses_the_main_repository_config() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    config_set '.commands.reviewUrl = "echo https://main.test"'
+    mkdir -p "$worktree/.claude"
+    jq '.commands.reviewUrl = "echo https://branch.test"' "$CONFIG" > "$worktree/.claude/deliver.json"
+    issues "68:In review"
+    output=$("$TICK")
+    assert_eq "#68 en revue, à tester sur https://main.test" "$output" "configuration du dépôt principal"
 }
 
 test_status_failure_is_reported() {
@@ -431,7 +470,7 @@ test_overlapping_tick_exits() {
 test_gh_failure_changes_nothing() {
     local output
     issues 68
-    stub_exit gh.project-item-list 1
+    stub_exit gh.api-graphql 1
     output=$("$TICK" 2>&1)
     assert_eq "1" "$?" "code de sortie"
     assert_contains "$output" "gh" "message"
@@ -442,7 +481,7 @@ test_gh_failure_changes_nothing() {
 test_unexpected_project_shape_aborts_tick() {
     local output
     issues 68
-    stub_output gh.project-item-list '[]'
+    stub_output gh.api-graphql '{"data":{"repositoryOwner":null}}'
     output=$("$TICK" 2>&1)
     assert_eq "1" "$?" "code de sortie"
     assert_contains "$output" "projet 7 de acme" "message"

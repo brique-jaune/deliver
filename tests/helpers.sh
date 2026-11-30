@@ -88,6 +88,30 @@ stub_repo() {
     stub_output gh.issue-view "https://github.com/acme/widgets/issues/68"
 }
 
+item_node() {
+    printf '{"content":{"__typename":"Issue","number":%s,"repository":{"nameWithOwner":"%s"}},"fieldValueByName":{"name":"%s"}}' "$1" "${3:-acme/widgets}" "$2"
+}
+
+items_page() {
+    local nodes
+    nodes=$(IFS=,; echo "$*")
+    printf '{"data":{"repositoryOwner":{"projectV2":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[%s]}}}}}' "$nodes"
+}
+
+stub_items() {
+    local column="$1" nodes=() number
+    shift
+    for number in "$@"; do
+        nodes+=("$(item_node "$number" "$column")")
+    done
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "${nodes[@]}")"
+}
+
+items_call() {
+    echo "-f owner=${3:-acme} -F number=${4:-7} -f field=${2:-Status} -f filter=$1 @"
+}
+
 status_call() {
     echo "gh project item-edit 7 --owner acme --url https://github.com/acme/widgets/issues/68 --field ${2:-Status} --value $1"
 }

@@ -92,7 +92,7 @@ test_check_accepts_a_complete_project() {
     fields "$all_options"
     output=$("$STATUS" --check 2>&1)
     assert_eq "0" "$?" "code de sortie"
-    assert_contains "$(stub_log)" "gh project field-list 7 --owner acme --format json" "lecture des champs"
+    assert_contains "$(stub_log)" "gh project field-list 7 --owner acme --format json --limit 100" "lecture de tous les champs"
 }
 
 test_check_reads_the_configured_field() {

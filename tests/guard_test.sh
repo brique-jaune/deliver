@@ -28,7 +28,13 @@ assert_allowed() {
 }
 
 destructive=("git push --force" "git push origin -f" "git push origin +feat/x" "git push --force-with-lease"
-    "git reset --hard" "git -C . reset --hard origin/main" "git clean -fdx" "gh pr merge 12" "git push origin --delete main")
+    "git reset --hard" "git -C . reset --hard origin/main" "git clean -fdx" "gh pr merge 12" "git push origin --delete main"
+    "git push -fu origin x" "git push -uf origin x" "git push --force-with-lease=main origin x" "git push --force-if-includes"
+    "git push --mirror" "git push --mirror=origin" "git push origin :feat/x" "git push -d origin x" "git push -ud origin x"
+    "git push --del origin x" "git push --prune origin" "git push --mir origin"
+    "git clean --force -d" "git clean -d --force" "git clean -xf" "git clean --forc"
+    "git reset --har HEAD~1" "git reset --ha" "git reset --h" "git reset --hard=HEAD"
+    "gh pr --repo a/b merge 5" "gh -R a/b pr merge 5" "gh pr merge --squash 5" "git status && gh pr merge 3")
 
 test_main_repository_is_not_guarded() {
     local command
@@ -73,7 +79,10 @@ test_destructive_git_and_merge_are_blocked() {
 test_ordinary_commands_are_allowed() {
     local worktree command
     worktree=$(delivery_worktree)
-    for command in "git push -u origin feat/x" "git commit -m 'fix: reset hard edge case'" "gh pr create --base main" "git status" "git clean -n"; do
+    for command in "git push -u origin feat/x" "git commit -m 'fix: reset hard edge case'" "gh pr create --base main" "git status" "git clean -n" \
+        "git push origin feat-d" "git push --dry-run origin fix/x" "git push --follow-tags origin x" "git push -o ci.skip origin x" \
+        "git reset --soft HEAD~1" "git reset --mixed" "git clean -nd" "gh pr create --title 'fix: merge conflict'" "gh pr view 5" \
+        "git merge origin/main" "gh pr list --search 'is:merged'"; do
         assert_allowed "$worktree" "$command"
     done
 }

@@ -18,10 +18,10 @@ test_exit_code_is_forwarded() {
     assert_eq "7" "$?" "code de sortie"
 }
 
-test_missing_optional_command_exits_3() {
+test_missing_optional_command_exits_78() {
     local output
     output=$("$RUN" e2e 2>&1)
-    assert_eq "3" "$?" "code de sortie"
+    assert_eq "78" "$?" "code de sortie"
     assert_eq "commande e2e non configurée" "$output" "message"
 }
 
