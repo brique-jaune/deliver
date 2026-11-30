@@ -302,4 +302,40 @@ test_standalone_clean_waits_for_no_tick() {
     assert_kept "$worktree"
 }
 
+test_jira_done_ticket_worktree_is_removed() {
+    local worktree kept output
+    jira_config
+    config_set '.assignee = "@me"'
+    worktree=$(add_worktree deliver-PROJ-12)
+    kept=$(add_worktree deliver-PROJ-13)
+    jira_stub_issues PROJ-12=Done "PROJ-13=In review"
+    output=$("$CLEAN")
+    assert_contains "$(stub_log)" '--data-urlencode jql=project = "PROJ" AND status = "Done" --data-urlencode' "requête sans filtre d'assignee"
+    assert_not_contains "$(stub_log)" "currentUser" "aucun filtre d'assignee"
+    assert_contains "$output" "supprimé deliver-PROJ-12 (issue en « Done »)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-PROJ-12
+    assert_kept "$kept"
+}
+
+test_jira_worktree_of_another_project_waits_for_its_pr() {
+    local worktree output
+    jira_config
+    worktree=$(add_worktree deliver-OTHER-3)
+    jira_stub_issues OTHER-3=Done
+    output=$("$CLEAN")
+    assert_not_contains "$output" "supprimé" "gardé"
+    assert_kept "$worktree"
+}
+
+test_jira_unreadable_board_interrupts_the_cleanup() {
+    local worktree output
+    jira_config
+    worktree=$(add_worktree deliver-PROJ-12)
+    stub_exit curl.GET.rest-agile-1.0-board-12-issue 22
+    output=$("$CLEAN" 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "ménage interrompu : lecture des issues « Done » du board 12 du projet JIRA PROJ en échec" "message"
+    assert_kept "$worktree"
+}
+
 run_tests

@@ -637,4 +637,113 @@ test_unexpected_agents_shape_aborts_tick() {
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
 }
 
+jira_transitions_to() {
+    stub_output "curl.GET.rest-api-2-issue-$1-transitions" '{"transitions":[{"id":"21","to":{"name":"In progress"}},{"id":"41","to":{"name":"Needs human"}}]}'
+}
+
+test_github_assignee_filters_the_board() {
+    config_set '.assignee = "octocat"'
+    issues 68
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets assignee:octocat")" "filtre d'assignee"
+}
+
+test_jira_ready_ticket_is_launched() {
+    local output
+    jira_config
+    jira_stub_issues PROJ-12=Ready OTHER-3=Ready
+    jira_transitions_to PROJ-12
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/agile/1.0/board/12/issue" "lecture du board"
+    assert_contains "$(stub_log)" '--data-urlencode jql=project = "PROJ" AND status in ("Ready", "In progress", "Needs human", "In review") --data-urlencode fields=status' "JQL"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-PROJ-12 -n deliver PROJ-12 --permission-mode auto --remote-control deliver PROJ-12 /deliver:manual --auto PROJ-12 @$SANDBOX/main" "lancement"
+    assert_contains "$(stub_log)" 'stdin curl {"transition":{"id":"21"}}' "colonne en cours"
+    assert_contains "$output" "PROJ-12 lancée" "compte rendu"
+    assert_not_contains "$output" "OTHER-3" "autre projet ignoré"
+    assert_not_contains "$(stub_log)" "gh " "aucun appel à gh"
+}
+
+test_jira_assignee_filters_the_board() {
+    jira_config
+    config_set '.assignee = "@me"'
+    jira_stub_issues
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" 'AND status in ("Ready", "In progress", "Needs human", "In review") AND assignee = currentUser() --data-urlencode' "moi"
+    : > "$STUB_LOG"
+    config_set '.assignee = "5b10ac8d82e05b22cc7d4ef5"'
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" 'AND assignee = "5b10ac8d82e05b22cc7d4ef5" --data-urlencode' "une personne"
+}
+
+test_jira_tickets_are_taken_in_number_order() {
+    local output
+    jira_config
+    config_set '.loop.maxParallel = 1'
+    jira_stub_issues PROJ-10=Ready PROJ-9=Ready
+    jira_transitions_to PROJ-9
+    output=$("$TICK")
+    assert_contains "$output" "PROJ-9 lancée" "plus petit numéro"
+    assert_contains "$output" "PROJ-10 en attente (plafond)" "suivant"
+}
+
+test_jira_board_pages_are_all_read() {
+    local output
+    jira_config
+    stub_output curl.GET.rest-agile-1.0-board-12-issue.1 '{"startAt":0,"maxResults":1,"total":2,"issues":[{"key":"PROJ-1","fields":{"status":{"name":"Needs human"}}}]}'
+    stub_output curl.GET.rest-agile-1.0-board-12-issue.2 '{"startAt":1,"maxResults":1,"total":2,"issues":[{"key":"PROJ-2","fields":{"status":{"name":"Ready"}}}]}'
+    jira_transitions_to PROJ-2
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "--data-urlencode startAt=1" "deuxième page"
+    assert_contains "$output" "PROJ-2 lancée" "ticket de la deuxième page"
+}
+
+test_jira_running_session_is_matched_by_worktree_and_name() {
+    local worktree output
+    jira_config
+    worktree=$(add_worktree deliver-PROJ-12)
+    jira_stub_issues "PROJ-12=In progress" "PROJ-13=In progress"
+    sessions "$(session a1 "$worktree" background busy working)" '{"pid":2,"id":"b2","cwd":"/elsewhere","kind":"interactive","name":"deliver PROJ-13","status":"idle","state":""}'
+    transcript_aged a1 2
+    output=$("$TICK")
+    assert_contains "$output" "PROJ-12 en cours (session a1)" "par le worktree"
+    assert_contains "$output" "PROJ-13 en cours (session b2)" "par le nom"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_jira_stalled_session_is_stopped_with_a_comment() {
+    local worktree output
+    jira_config
+    worktree=$(add_worktree deliver-PROJ-12)
+    jira_stub_issues "PROJ-12=In progress"
+    jira_transitions_to PROJ-12
+    sessions "$(session a1 "$worktree" background idle waiting)"
+    transcript_aged a1 50
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude stop a1" "arrêt"
+    assert_contains "$(stub_log)" 'stdin curl {"transition":{"id":"41"}}' "colonne besoin d'un humain"
+    assert_contains "$(stub_log)" "https://acme.atlassian.net/rest/api/2/issue/PROJ-12/comment" "commentaire"
+    assert_contains "$(stub_log)" 'stdin curl {"body":"<!-- deliver:stalled -->' "marqueur"
+    assert_contains "$output" "PROJ-12 bloquée depuis 45 min : arrêtée, Needs human" "compte rendu"
+}
+
+test_jira_in_review_worktree_reports_its_review_url() {
+    local worktree output
+    jira_config
+    worktree=$(add_worktree deliver-PROJ-12)
+    config_set '.commands.reviewUrl = "echo https://review.test/$(basename \"$1\")"'
+    jira_stub_issues "PROJ-12=In review"
+    output=$("$TICK")
+    assert_contains "$output" "PROJ-12 en revue, à tester sur https://review.test/deliver-PROJ-12" "compte rendu"
+}
+
+test_jira_unreadable_board_aborts() {
+    local output
+    jira_config
+    stub_exit curl.GET.rest-agile-1.0-board-12-issue 22
+    output=$("$TICK" 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "lecture du board 12 du projet JIRA PROJ en échec" "message"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
 run_tests

@@ -36,7 +36,7 @@ stop_session() {
 }
 
 if ! issues=$(project_issues); then
-    echo "passage annulé : lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ou réponse inattendue ($SCOPE_HINT)." >&2
+    echo "passage annulé : lecture du $BOARD_LABEL en échec ou réponse inattendue ($SCOPE_HINT)." >&2
     exit 1
 fi
 if ! sessions=$(sessions_json); then
@@ -45,14 +45,16 @@ if ! sessions=$(sessions_json); then
 fi
 
 worktrees_prefix="$root/.claude/worktrees/deliver-"
+# Session names are "deliver <ref>": "deliver #68" on GitHub, "deliver PROJ-12" on JIRA.
+name_prefix="deliver $(issue_ref "")"
 
 status_of() {
-    jq -r --argjson number "$1" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
+    jq -r --arg id "$1" 'first(.[] | select((.number | tostring) == $id) | .status) // ""' <<< "$issues"
 }
 
 change_status() {
     if ! act set_status "$1" "$2"; then
-        report "#$1 : passage en « $2 » en échec ($SCOPE_HINT)"
+        report "$(issue_ref "$1") : passage en « $2 » en échec ($SCOPE_HINT)"
     fi
 }
 
@@ -88,20 +90,21 @@ session_id_of() {
 }
 
 launch() {
-    local number="$1" worktree="$2" session_id="${3:-}" output
-    local options=(-n "deliver #$number" --permission-mode auto --remote-control "deliver #$number" "/deliver:manual --auto #$number")
+    local number="$1" worktree="$2" session_id="${3:-}" output ref
+    ref=$(issue_ref "$number")
+    local options=(-n "deliver $ref" --permission-mode auto --remote-control "deliver $ref" "/deliver:manual --auto $ref")
     if [ -n "$session_id" ] && [ -d "$worktree" ]; then
         if ! output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg --resume "$session_id" "${options[@]}"); then
-            report "#$number : reprise de la session $session_id en échec"
+            report "$ref : reprise de la session $session_id en échec"
             return 1
         fi
-        report "#$number reprise$(session_suffix "$(session_id_of "$output")")"
+        report "$ref reprise$(session_suffix "$(session_id_of "$output")")"
     elif [ -d "$worktree" ]; then
         output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg "${options[@]}") || return 1
-        report "#$number reprise$(session_suffix "$(session_id_of "$output")")"
+        report "$ref reprise$(session_suffix "$(session_id_of "$output")")"
     else
         output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg -w "deliver-$number" "${options[@]}") || return 1
-        report "#$number lancée$(session_suffix "$(session_id_of "$output")")"
+        report "$ref lancée$(session_suffix "$(session_id_of "$output")")"
     fi
 }
 
@@ -124,7 +127,7 @@ issue_of_session() {
     esac
     if [ -z "${number:-}" ]; then
         case "$name" in
-            "deliver #"*) number=${name#deliver #} ;;
+            "$name_prefix"*) number=${name#"$name_prefix"} ;;
         esac
     fi
     echo "${number:-}"
@@ -135,15 +138,12 @@ while read -r current; do
     [ -n "$current" ] || continue
     number=$(issue_of_session "$current")
     if [ "$(jq -r .kind <<< "$current")" = "background" ] && [ "$(jq -r .state <<< "$current")" = "done" ] && [ -n "$number" ]; then
-        case "$number" in
-            *[!0-9]*) finished=1 ;;
-            *)
-                case "$(status_of "$number")" in
-                    "$STATUS_IN_PROGRESS" | "$STATUS_READY") finished=0 ;;
-                    *) finished=1 ;;
-                esac
-                ;;
-        esac
+        finished=1
+        if issue_id_valid "$number"; then
+            case "$(status_of "$number")" in
+                "$STATUS_IN_PROGRESS" | "$STATUS_READY") finished=0 ;;
+            esac
+        fi
         if [ "$finished" -eq 1 ]; then
             stop_session "$(jq -r .id <<< "$current")" || true
             continue
@@ -153,15 +153,16 @@ while read -r current; do
 done <<< "$(jq -c '.[]' <<< "$sessions")"
 sessions=$kept
 
-active=$(jq -r --arg prefix "$worktrees_prefix" \
-    '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | startswith("deliver #")) then (.name | ltrimstr("deliver #")) else empty end] | unique | length' <<< "$sessions")
+active=$(jq -r --arg prefix "$worktrees_prefix" --arg name "$name_prefix" \
+    '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | startswith($name)) then (.name | ltrimstr($name)) else empty end] | unique | length' <<< "$sessions")
 
 watched=$(jq -c --arg ready "$STATUS_READY" --arg progress "$STATUS_IN_PROGRESS" --arg human "$STATUS_NEEDS_HUMAN" \
     '[.[] | select(.status == $ready or .status == $progress or .status == $human) | .number] | unique' <<< "$issues")
 
-for number in $(jq -r '.[]' <<< "$watched" | sort -n); do
+for number in $(jq -r '.[]' <<< "$watched" | sort -V); do
     worktree="${worktrees_prefix}$number"
-    current=$(session_for "$sessions" "$worktree" "deliver #$number") || exit 1
+    ref=$(issue_ref "$number")
+    current=$(session_for "$sessions" "$worktree" "deliver $ref") || exit 1
     status=$(status_of "$number")
     if [ "$status" != "$STATUS_READY" ] && [ -z "$current" ] && [ ! -d "$worktree" ]; then
         continue
@@ -169,7 +170,7 @@ for number in $(jq -r '.[]' <<< "$watched" | sort -n); do
     if [ "$status" = "$STATUS_NEEDS_HUMAN" ]; then
         paused_id=""
         [ -n "$current" ] && paused_id=$(jq -r '.id // ""' <<< "$current")
-        report "#$number en pause ($STATUS_NEEDS_HUMAN${paused_id:+, session $paused_id})"
+        report "$ref en pause ($STATUS_NEEDS_HUMAN${paused_id:+, session $paused_id})"
         continue
     fi
     if [ -n "$current" ] && waiting_for_resume "$current" "$status"; then
@@ -182,17 +183,18 @@ for number in $(jq -r '.[]' <<< "$watched" | sort -n); do
         if stalled "$current"; then
             stop_session "$(jq -r .id <<< "$current")" || continue
             change_status "$number" "$STATUS_NEEDS_HUMAN"
-            act gh issue comment "$number" --body "<!-- deliver:stalled -->
-La livraison n'avance plus depuis $stall_minutes minutes (permission refusée, attente, ou fin de session sans pause ni PR) : sa session est arrêtée. Regarde \`claude logs\` ou reprends à la main, puis remets le ticket en « $STATUS_READY » dans le projet pour la relancer." > /dev/null
-            report "#$number bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
+            act issue_comment "$number" "<!-- deliver:stalled -->
+La livraison n'avance plus depuis $stall_minutes minutes (permission refusée, attente, ou fin de session sans pause ni PR) : sa session est arrêtée. Regarde \`claude logs\` ou reprends à la main, puis remets le ticket en « $STATUS_READY » dans le projet pour la relancer." \
+                || report "$ref : commentaire de blocage non écrit ($SCOPE_HINT)"
+            report "$ref bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
             active=$((active - 1))
         else
-            report "#$number en cours$(session_suffix "$(jq -r '.id // ""' <<< "$current")")"
+            report "$ref en cours$(session_suffix "$(jq -r '.id // ""' <<< "$current")")"
         fi
         continue
     fi
     if [ "$active" -ge "$max" ]; then
-        report "#$number en attente (plafond)"
+        report "$ref en attente (plafond)"
         continue
     fi
     launch "$number" "$worktree" || exit 1
@@ -200,14 +202,15 @@ La livraison n'avance plus depuis $stall_minutes minutes (permission refusée, a
     active=$((active + 1))
 done
 
-for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status == $review) | .number] | unique | .[]' <<< "$issues" | sort -n); do
+for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status == $review) | .number] | unique | .[]' <<< "$issues" | sort -V); do
     worktree="${worktrees_prefix}$number"
     [ -d "$worktree" ] || continue
+    ref=$(issue_ref "$number")
     url=$(review_url "$worktree")
     if [ -n "$url" ]; then
-        report "#$number en revue, à tester sur $url"
+        report "$ref en revue, à tester sur $url"
     else
-        report "#$number en revue"
+        report "$ref en revue"
     fi
 done
 

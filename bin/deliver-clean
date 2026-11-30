@@ -27,7 +27,7 @@ load_done_numbers() {
     [ "$done_loaded" -eq 1 ] && return 0
     local numbers
     if ! numbers=$(done_issue_numbers); then
-        echo "ménage interrompu : lecture des issues « $STATUS_DONE » du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT)." >&2
+        echo "ménage interrompu : lecture des issues « $STATUS_DONE » du $BOARD_LABEL en échec ($SCOPE_HINT)." >&2
         exit 1
     fi
     done_numbers=" $(tr '\n' ' ' <<< "$numbers") "
