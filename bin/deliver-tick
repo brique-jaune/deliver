@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+dry_run=0
+if [ "${1:-}" = "--dry-run" ]; then
+    dry_run=1
+fi
+
+load_config || exit 1
+max=${AUTO_DELIVER_MAX:-$(config_get .loop.maxParallel)}
+stall_minutes=${AUTO_DELIVER_STALL_MINUTES:-$(config_get .loop.stallMinutes)}
+projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
+root=$(main_root)
+prefix=""
+[ "$dry_run" -eq 1 ] && prefix="[essai] "
+
+take_lock
+
+report() {
+    echo "$prefix$1"
+}
+
+act() {
+    [ "$dry_run" -eq 1 ] && return 0
+    "$@" 9>&-
+}
+
+stop_session() {
+    if ! act claude stop "$1" > /dev/null 2>&1; then
+        report "arrêt de la session $1 en échec, à arrêter à la main (claude stop $1)"
+        return 1
+    fi
+}
+
+if ! issues=$(project_issues); then
+    echo "passage annulé : lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ou réponse inattendue ($SCOPE_HINT)." >&2
+    exit 1
+fi
+if ! sessions=$(sessions_json); then
+    echo "passage annulé : « claude agents --json » a échoué ou n'a pas rendu une liste." >&2
+    exit 1
+fi
+
+worktrees_prefix="$root/.claude/worktrees/deliver-"
+
+status_of() {
+    jq -r --argjson number "$1" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
+}
+
+change_status() {
+    if ! act set_status "$1" "$2"; then
+        report "#$1 : passage en « $2 » en échec ($SCOPE_HINT)"
+    fi
+}
+
+last_activity_minutes() {
+    local session_id="$1"
+    local newest=0 mtime file
+    while read -r file; do
+        [ -n "$file" ] || continue
+        mtime=$(stat -c %Y "$file")
+        [ "$mtime" -gt "$newest" ] && newest=$mtime
+    done <<< "$(find "$projects_dir" -maxdepth 4 \( -name "$session_id.jsonl" -o -path "*/$session_id/*" \) -type f 2>/dev/null)"
+    [ "$newest" -gt 0 ] || return 1
+    echo $((($(date +%s) - newest) / 60))
+}
+
+stalled() {
+    local current="$1"
+    local age
+    [ "$(jq -r .kind <<< "$current")" = "background" ] || return 1
+    [ "$(jq -r .status <<< "$current")" != "busy" ] || return 1
+    age=$(last_activity_minutes "$(jq -r '.sessionId // ""' <<< "$current")") || return 1
+    [ "$age" -ge "$stall_minutes" ]
+}
+
+session_suffix() {
+    if [ -n "$1" ]; then
+        echo " (session $1)"
+    fi
+}
+
+session_id_of() {
+    sed -n 's/^backgrounded · \([^ ]*\) ·.*/\1/p' <<< "$1" | tail -n 1
+}
+
+launch() {
+    local number="$1" worktree="$2" session_id="${3:-}" output
+    local options=(-n "deliver #$number" --permission-mode auto --remote-control "deliver #$number" "/deliver:manual --auto #$number")
+    if [ -n "$session_id" ] && [ -d "$worktree" ]; then
+        if ! output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg --resume "$session_id" "${options[@]}"); then
+            report "#$number : reprise de la session $session_id en échec"
+            return 1
+        fi
+        report "#$number reprise$(session_suffix "$(session_id_of "$output")")"
+    elif [ -d "$worktree" ]; then
+        output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg "${options[@]}") || return 1
+        report "#$number reprise$(session_suffix "$(session_id_of "$output")")"
+    else
+        output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg -w "deliver-$number" "${options[@]}") || return 1
+        report "#$number lancée$(session_suffix "$(session_id_of "$output")")"
+    fi
+}
+
+waiting_for_resume() {
+    local current="$1" status="$2"
+    [ "$status" = "$STATUS_READY" ] || return 1
+    [ "$(jq -r .kind <<< "$current")" = "background" ] || return 1
+    [ "$(jq -r .status <<< "$current")" != "busy" ]
+}
+
+issue_of_session() {
+    local cwd name number
+    cwd=$(jq -r .cwd <<< "$1")
+    name=$(jq -r .name <<< "$1")
+    case "$cwd" in
+        "$worktrees_prefix"*)
+            number=${cwd#"$worktrees_prefix"}
+            number=${number%%/*}
+            ;;
+    esac
+    if [ -z "${number:-}" ]; then
+        case "$name" in
+            "deliver #"*) number=${name#deliver #} ;;
+        esac
+    fi
+    echo "${number:-}"
+}
+
+kept='[]'
+while read -r current; do
+    [ -n "$current" ] || continue
+    number=$(issue_of_session "$current")
+    if [ "$(jq -r .kind <<< "$current")" = "background" ] && [ "$(jq -r .state <<< "$current")" = "done" ] && [ -n "$number" ]; then
+        case "$number" in
+            *[!0-9]*) finished=1 ;;
+            *)
+                case "$(status_of "$number")" in
+                    "$STATUS_IN_PROGRESS" | "$STATUS_READY") finished=0 ;;
+                    *) finished=1 ;;
+                esac
+                ;;
+        esac
+        if [ "$finished" -eq 1 ]; then
+            stop_session "$(jq -r .id <<< "$current")" || true
+            continue
+        fi
+    fi
+    kept=$(jq -c --argjson session "$current" '. + [$session]' <<< "$kept")
+done <<< "$(jq -c '.[]' <<< "$sessions")"
+sessions=$kept
+
+active=$(jq -r --arg prefix "$worktrees_prefix" \
+    '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | startswith("deliver #")) then (.name | ltrimstr("deliver #")) else empty end] | unique | length' <<< "$sessions")
+
+watched=$(jq -c --arg ready "$STATUS_READY" --arg progress "$STATUS_IN_PROGRESS" --arg human "$STATUS_NEEDS_HUMAN" \
+    '[.[] | select(.status == $ready or .status == $progress or .status == $human) | .number] | unique' <<< "$issues")
+
+for number in $(jq -r '.[]' <<< "$watched" | sort -n); do
+    worktree="${worktrees_prefix}$number"
+    current=$(session_for "$sessions" "$worktree" "deliver #$number") || exit 1
+    status=$(status_of "$number")
+    if [ "$status" != "$STATUS_READY" ] && [ -z "$current" ] && [ ! -d "$worktree" ]; then
+        continue
+    fi
+    if [ "$status" = "$STATUS_NEEDS_HUMAN" ]; then
+        paused_id=""
+        [ -n "$current" ] && paused_id=$(jq -r '.id // ""' <<< "$current")
+        report "#$number en pause ($STATUS_NEEDS_HUMAN${paused_id:+, session $paused_id})"
+        continue
+    fi
+    if [ -n "$current" ] && waiting_for_resume "$current" "$status"; then
+        stop_session "$(jq -r .id <<< "$current")" || continue
+        launch "$number" "$worktree" "$(jq -r '.sessionId // ""' <<< "$current")" || continue
+        change_status "$number" "$STATUS_IN_PROGRESS"
+        continue
+    fi
+    if [ -n "$current" ]; then
+        if stalled "$current"; then
+            stop_session "$(jq -r .id <<< "$current")" || continue
+            change_status "$number" "$STATUS_NEEDS_HUMAN"
+            act gh issue comment "$number" --body "<!-- deliver:stalled -->
+La livraison n'avance plus depuis $stall_minutes minutes (permission refusée, attente, ou fin de session sans pause ni PR) : sa session est arrêtée. Regarde \`claude logs\` ou reprends à la main, puis remets le ticket en « $STATUS_READY » dans le projet pour la relancer." > /dev/null
+            report "#$number bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
+            active=$((active - 1))
+        else
+            report "#$number en cours$(session_suffix "$(jq -r '.id // ""' <<< "$current")")"
+        fi
+        continue
+    fi
+    if [ "$active" -ge "$max" ]; then
+        report "#$number en attente (plafond)"
+        continue
+    fi
+    launch "$number" "$worktree" || exit 1
+    [ "$status" = "$STATUS_IN_PROGRESS" ] || change_status "$number" "$STATUS_IN_PROGRESS"
+    active=$((active + 1))
+done
+
+for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status == $review) | .number] | unique | .[]' <<< "$issues" | sort -n); do
+    worktree="${worktrees_prefix}$number"
+    [ -d "$worktree" ] || continue
+    url=$(review_url "$worktree")
+    if [ -n "$url" ]; then
+        report "#$number en revue, à tester sur $url"
+    else
+        report "#$number en revue"
+    fi
+done
+
+if [ "$dry_run" -eq 0 ]; then
+    "$DELIVER_BIN/deliver-clean" 9>&-
+fi

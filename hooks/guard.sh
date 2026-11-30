@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+input=$(cat)
+command=$(jq -r '.tool_input.command // ""' <<< "$input")
+cwd=$(jq -r '.cwd // ""' <<< "$input")
+
+[ -n "$command" ] && [ -d "$cwd" ] || exit 0
+toplevel=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || exit 0
+case "${toplevel##*/.claude/worktrees/}" in
+    */*) exit 0 ;;
+    deliver-*) ;;
+    *) exit 0 ;;
+esac
+
+block() {
+    echo "deliver : $1" >&2
+    exit 2
+}
+
+matches() {
+    grep -qP -- "$1" <<< "$command"
+}
+
+segment='[^;&|]*'
+end='(?=\s|=|$)'
+if matches "\bgit\b$segment\bpush\b$segment\s(-[a-zA-Z0-9]*[fd][a-zA-Z0-9]*|--force[a-z-]*|--forc?|--m(i(r(r(o(r)?)?)?)?)?|--de(l(e(t(e)?)?)?)?|--pr(u(n(e)?)?)?)$end|\bgit\b$segment\bpush\b$segment\s[+:]\S"; then
+    block "push forcé, miroir ou suppression de branche distante interdits (jamais de --force)."
+fi
+if matches "\bgit\b$segment\breset\b$segment\s--h(a(r(d)?)?)?$end"; then
+    block "git reset --hard interdit : commiter plutôt (chore: wip) ou demander."
+fi
+if matches "\bgit\b$segment\bclean\b$segment\s(-[a-zA-Z]*f[a-zA-Z]*|--f(o(r(c(e)?)?)?)?)$end"; then
+    block "git clean -f interdit : il effacerait les fichiers non suivis du worktree (environnement local, dépendances installées)."
+fi
+if matches '\bgh\b[^;&|]*\bpr(\s+-{1,2}[^\s=]+((=|\s+)(?!-)[^\s;&|]+)?)*\s+merge\b'; then
+    block "jamais de fusion : la fusion revient à l'utilisateur."
+fi
+
+exit 0

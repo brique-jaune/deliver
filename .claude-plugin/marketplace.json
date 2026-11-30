@@ -1,0 +1,13 @@
+{
+  "name": "deliver",
+  "owner": {
+    "name": "deliver"
+  },
+  "plugins": [
+    {
+      "name": "deliver",
+      "description": "D'une issue GitHub à une PR prête à fusionner : livraison guidée, boucle qui livre les issues prêtes d'un projet GitHub en parallèle, configuration par dépôt.",
+      "source": "./"
+    }
+  ]
+}

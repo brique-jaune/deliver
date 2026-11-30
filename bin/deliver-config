@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+usage() {
+    echo "usage : deliver-config check | get <filtre jq> | path" >&2
+    exit 1
+}
+
+case "${1:-}" in
+    check)
+        [ "$#" -eq 1 ] || usage
+        load_config || exit 1
+        echo "configuration valide : $DELIVER_CONFIG_FILE"
+        ;;
+    get)
+        [ "$#" -eq 2 ] || usage
+        load_config || exit 1
+        config_get "$2"
+        ;;
+    path)
+        [ "$#" -eq 1 ] || usage
+        config_path
+        ;;
+    *)
+        usage
+        ;;
+esac
