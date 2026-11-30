@@ -60,7 +60,7 @@ Chaque opération se décline selon `tracker` :
 
 Le filtre d'assignee ne s'applique qu'au tri de `deliver-tick` : le ménage voit tous les tickets terminés, pour ne pas garder le worktree d'un ticket réassigné.
 
-Appels JIRA : une seule fonction, `jira_api <méthode> <chemin> [corps JSON sur l'entrée]`, sur `curl -sS --fail-with-body`, qui lit le site dans la configuration (ou `JIRA_SITE_OVERRIDE` pour les aides du setup). Une erreur HTTP, une réponse non JSON ou une clé attendue absente font échouer la lecture, et le passage s'arrête sans rien changer, comme avec GitHub.
+Appels JIRA : une seule fonction, `jira_api <méthode> <chemin> [corps JSON sur l'entrée]`, sur `curl -sS --fail-with-body`, qui lit le site dans la configuration (ou dans l'argument `<site>` des aides du setup). Une erreur HTTP, une réponse non JSON ou une clé attendue absente font échouer la lecture, et le passage s'arrête sans rien changer, comme avec GitHub.
 
 ## Exécutables
 
