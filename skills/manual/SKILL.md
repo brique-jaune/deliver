@@ -28,7 +28,7 @@ Configuration : `.claude/deliver.json` du dépôt (`deliver-config path` donne s
 
 Avec une issue en entrée (manuel ou `--auto`), l'issue porte deux commentaires de `/deliver:manual` :
 
-1. **Le commentaire de suivi**, créé à l'entrée et réécrit à chaque étape, pour qu'on sache sur l'issue exactement où en est la livraison. Toujours par `deliver-progress N <fichier>` (corps entier dans un fichier du scratchpad de la session, jamais dans le dépôt) : le script ajoute le marqueur `<!-- deliver:progress -->` et l'heure de mise à jour, crée le commentaire la première fois et modifie ensuite toujours le même, reprises comprises. Il affiche l'heure écrite (`suivi de #N à jour (HH:MM)`) : c'est l'heure de début ou de fin de l'étape qui vient de changer.
+1. **Le commentaire de suivi**, créé à l'entrée et réécrit à chaque étape, pour qu'on sache sur l'issue exactement où en est la livraison. Toujours par `deliver-progress N <fichier>` (corps entier dans un fichier du scratchpad de la session, jamais dans le dépôt) : le script ajoute le marqueur `<!-- deliver:progress -->` et l'heure de mise à jour, crée le commentaire la première fois et modifie ensuite toujours le même, reprises comprises. **Ne jamais écrire soi-même une heure nouvelle** (la session n'a pas d'horloge, une heure tapée est inventée) : chaque heure qui change à cette mise à jour (« démarrée à », début ou fin d'une étape) s'écrit `{{heure}}`, que le script remplace par l'heure réelle (heure de Paris). Il affiche l'heure écrite (`suivi de #N à jour (HH:MM)`) : la reporter telle quelle dans le corps gardé pour les mises à jour suivantes, à la place des `{{heure}}`. Les heures déjà écrites se recopient, jamais ne se corrigent ni ne s'estiment.
 2. **Le commentaire de rapport**, à l'étape 9 seulement.
 
 Corps du commentaire de suivi, en français, toujours entier (chaque mise à jour réécrit tout) :
@@ -71,7 +71,7 @@ Taille M · PR #76 · démarrée à 14:05
 
 - Marques des étapes : ○ à venir, ▶ en cours, ◆ attend une réponse, ✓ faite, – sautée, ✗ bloquée. La note d'une étape dit sa sous-tâche en cours (« serveur fini, client en cours ») ; « Où j'en suis » reprend l'étape ouverte et sa note.
 - Les blocs « Relecture », « PR » et « Questions en attente » n'apparaissent qu'une fois qu'ils ont un contenu : points de relecture dès l'étape 5 (criticité, titre, état, rayés une fois corrigés), lien de la PR dès l'étape 8, questions seulement pendant une attente (validation, maquette, blocage, pause).
-- Reprise : partir du commentaire de suivi existant (lu avec les commentaires de l'issue à l'étape 1), en gardant les heures des étapes déjà faites. Un ancien suivi à 10 étapes se réécrit sur ce modèle à 9 : l'étape « CI » et le bloc « **CI** » disparaissent, « Rapport » devient l'étape 9.
+- Reprise : partir du commentaire de suivi existant (lu avec les commentaires de l'issue à l'étape 1), en gardant les heures des étapes déjà faites (une heure qui manque reste absente, jamais devinée). Un ancien suivi à 10 étapes se réécrit sur ce modèle à 9 : l'étape « CI » et le bloc « **CI** » disparaissent, « Rapport » devient l'étape 9.
 
 ## Règles permanentes
 

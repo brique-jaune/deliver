@@ -39,6 +39,15 @@ test_update_time_is_stamped() {
     assert_contains "$(stub_log)" "(heure de Paris)._" "fuseau"
 }
 
+test_time_token_is_replaced_by_the_real_time() {
+    local output now
+    output=$("$PROGRESS" 68 "$(body_file '- ▶ 4. Code (depuis {{heure}}) · démarrée à {{heure}}')")
+    now=$(TZ=Europe/Paris date +%H:%M)
+    assert_not_contains "$(stub_log)" "{{heure}}" "aucun jeton restant"
+    assert_contains "$(stub_log)" "- ▶ 4. Code (depuis $now) · démarrée à $now" "heure réelle"
+    assert_contains "$output" "($now)" "compte rendu"
+}
+
 test_invalid_arguments_are_refused() {
     local output
     output=$("$PROGRESS" "#68" "$(body_file x)" 2>&1)

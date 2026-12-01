@@ -27,6 +27,7 @@ case "$body" in
 $body" ;;
 esac
 stamp=$(TZ=Europe/Paris date +%H:%M)
+body="${body//\{\{heure\}\}/$stamp}"
 body="$body
 
 _Mis à jour à $stamp (heure de Paris)._"
