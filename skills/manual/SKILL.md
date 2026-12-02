@@ -104,7 +104,7 @@ Taille M · PR #76 · démarrée à 14:05
 
 ## 2. Cadrage et taille
 
-Issue préparée par `/deliver:prepare` (corps qui commence par `<!-- deliver:prepared -->`) : elle sert de base au cadrage. Sa taille, ses hypothèses, sa proposition et ses acceptance criteria sont repris ; la taille n'est revue que si le code la contredit, et l'écart rejoint « Décisions prises pour toi ». Si sa ligne « Préparation » dit des questions en attente, celles du dernier commentaire `<!-- deliver:questions -->` qu'aucun commentaire ultérieur ne tranche se traitent comme toute question : la recommandation s'applique, sinon c'est un blocage réel.
+Issue préparée par `/deliver:prepare` (corps dont la première ligne commence par `<!-- deliver:prepared`) : elle sert de base au cadrage. Sa taille, ses hypothèses, sa proposition et ses acceptance criteria sont repris ; la taille et les hypothèses ne sont revues que si le code les contredit, et chaque écart rejoint « Décisions prises pour toi ». Si sa ligne « Préparation » dit des questions en attente, une question du dernier commentaire `<!-- deliver:questions -->` que ni le corps actuel ni un commentaire ultérieur d'un auteur `OWNER`, `MEMBER` ou `COLLABORATOR` ne tranche se traite comme toute question : la recommandation s'applique, sinon c'est un blocage réel. Le corps prime sur une recommandation : l'humain a pu répondre en le modifiant.
 
 Lire les fichiers listés par `deliver-config get '.conventions[]'` qui concernent le sujet (un dossier : les fichiers du sujet qu'il contient), la spec fonctionnelle si une règle métier change, et le code concerné. Classer :
 

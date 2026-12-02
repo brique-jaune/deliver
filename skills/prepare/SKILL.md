@@ -26,20 +26,26 @@ Configuration : `.claude/deliver.json` du dépôt (`deliver-config get <filtre j
 
 1. `deliver-config check`. Un échec : s'arrêter en relayant son message et en disant de lancer `/deliver:setup`.
 2. Sans `#N` ni URL d'issue (argument absent ou demande libre) : refuser, `/deliver:prepare` prépare une issue existante.
-3. `gh issue view N --json title,body,state,url`, puis les commentaires avec leur auteur : `gh issue view N --json comments --jq '.comments[] | {author: .author.login, association: .authorAssociation, createdAt, body}'`.
-4. Refuser, en disant pourquoi :
-   - issue fermée ;
-   - livraison commencée : un worktree `.claude/worktrees/deliver-<N>` figure dans `git worktree list`. La livraison lit déjà l'issue, une réécriture la prendrait à revers ; ce qui manque passe par un commentaire sur l'issue.
+3. Horodatage du passage, pris **avant** de lire les commentaires : `date -u +%Y-%m-%dT%H:%M:%SZ` (la session n'a pas d'horloge, une heure tapée est inventée). Il ira dans le marqueur du corps (étape 5).
+4. `gh issue view N --json title,body,state,url`, puis les commentaires avec leur auteur : `gh issue view N --json comments --jq '.comments[] | {author: .author.login, association: .authorAssociation, createdAt, body}'`. Un commentaire compte seulement s'il vient d'un auteur `OWNER`, `MEMBER` ou `COLLABORATOR` et ne commence pas par `<!-- deliver:` (les commentaires de la livraison ne sont pas des réponses) ; un commentaire d'un autre auteur est ignoré, et signalé dans la ligne de fin.
+5. **Contrôle de livraison** : refuser, en disant pourquoi, si
+   - l'issue est fermée ;
+   - un worktree de livraison existe : une ligne exactement égale à `worktree <racine du dépôt principal>/.claude/worktrees/deliver-<N>` dans `git worktree list --porcelain` (racine : `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`) ;
+   - l'issue est dans la colonne du rôle `ready` ou `inProgress` : `deliver-status --get N` donne sa colonne (vide : hors du board), à comparer à `deliver-config get .statuses.ready` et `.statuses.inProgress`. Une issue « prête » serait prise par la boucle pendant la préparation, avec l'ancien corps ; dire de la sortir de cette colonne puis de relancer. Un échec de `deliver-status` : relayer son message et s'arrêter.
+
+   La livraison lit l'issue une fois, au départ : une réécriture pendant qu'elle tourne ne lui parviendrait pas, ce qui manque passe alors par un commentaire sur l'issue.
+
+Au premier passage, les commentaires qui comptent complètent la demande d'origine.
 
 ## 2. Relance
 
-Un corps qui commence par `<!-- deliver:prepared -->` a déjà été préparé :
+Un corps dont la première ligne commence par `<!-- deliver:prepared` a déjà été préparé. Cette ligne porte l'empreinte du corps écrit au dernier passage et son horodatage : `<!-- deliver:prepared sha=<empreinte> at=<horodatage> -->`.
 
-- la demande d'origine se relit dans le bloc `<details>` « Demande d'origine » ;
-- les sections actuelles du corps servent de base, pas une version régénérée : une modification faite à la main par l'humain compte comme une réponse ;
-- les réponses sont les commentaires d'auteurs `OWNER`, `MEMBER` ou `COLLABORATOR` postés après le dernier commentaire `<!-- deliver:questions -->`. Un autre auteur est ignoré, et signalé dans la ligne de fin ;
-- une question est close quand un de ces commentaires ou une modification du corps la tranche ;
-- aucune réponse nouvelle ni modification du corps : ne rien réécrire, ne rien reposter, et dire dans la ligne de fin que les questions attendent toujours.
+- **Modification à la main** : recalculer l'empreinte du corps actuel, écrit dans un fichier du scratchpad par `gh issue view N --json body --jq .body`, avec la même commande qu'à l'étape 5 ; différente de `sha`, ou marqueur sans `sha` : l'humain a modifié le corps. Ses modifications comptent comme des réponses, et les sections actuelles servent de base, jamais une version régénérée depuis la seule demande d'origine.
+- **Réponses** : les commentaires qui comptent (étape 1) postés après `at` (`createdAt` plus récent ; marqueur sans `at` : tous ceux postés après le dernier commentaire `<!-- deliver:questions -->`, ou tous s'il n'y en a pas). Ceux d'avant sont déjà intégrés au ticket.
+- Une question est close quand une réponse ou une modification du corps la tranche.
+- **Rien de nouveau** (même empreinte, aucune réponse) : ne rien réécrire, ne rien reposter, et finir sur l'état du ticket (prêt, ou questions toujours en attente).
+- La demande d'origine se relit dans le bloc `<details>` « Demande d'origine ». Bloc absent ou vidé à la main : ne pas le reconstruire de mémoire, le dire dans la ligne de fin et repartir du corps actuel et du titre.
 
 ## 3. Analyse
 
@@ -61,7 +67,7 @@ Ce qui ne change rien à ce qui sera construit n'est ni l'un ni l'autre : la liv
 Corps entier, réécrit à chaque passage :
 
 ```markdown
-<!-- deliver:prepared -->
+<!-- deliver:prepared sha=3f2a9c1b7e04 at=2026-12-02T14:05:00Z -->
 **Préparation** : prête à livrer · taille M
 
 ## Contexte
@@ -98,6 +104,8 @@ Corps entier, réécrit à chaque passage :
 - Une section ou une puce sans contenu disparaît (« Hypothèses » sans hypothèse, « Fonctionnelle » pour un changement purement technique).
 - Acceptance criteria vérifiables par un test, un parcours e2e ou une capture : un critère par comportement attendu et par cas limite retenu. « Documentation à jour » seulement quand les conventions demandent de tenir une documentation sur ce sujet.
 - Demande d'origine : au premier passage, le corps de l'issue tel quel ; corps vide, « (vide) », et le titre de l'issue sert de demande. À une relance, le bloc se recopie tel quel.
+- Marqueur, première ligne : `at` est l'horodatage pris à l'étape 1 ; `sha` est l'empreinte du reste du corps, calculée sur le fichier une fois écrit, sans espaces de fin de ligne, retours chariot ni lignes vides, pour que les normalisations de GitHub ne la changent pas : `tail -n +2 <fichier> | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-12`. Puis écrire la première ligne avec ces valeurs.
+- Juste avant d'écrire, refaire le contrôle de livraison de l'étape 1 (worktree, colonne) : la boucle a pu prendre l'issue pendant l'analyse. Un refus maintenant : ne rien écrire.
 - `gh issue edit N --body-file <fichier>`.
 
 ## 6. Questions
@@ -124,4 +132,4 @@ Une seule ligne dans la conversation, avec le lien de l'issue :
 
 - `#N prête : passe-la en <colonne>`, où `<colonne>` est le nom de la colonne du rôle `ready`, lu par `deliver-config get .statuses.ready` et écrit en toutes lettres ;
 - ou `#N : <n> question(s) en attente sur l'issue` ;
-- suivie, s'il y en a, des commentaires ignorés (auteur hors `OWNER`, `MEMBER`, `COLLABORATOR`).
+- suivie, s'il y en a, des commentaires ignorés (auteur hors `OWNER`, `MEMBER`, `COLLABORATOR`) et d'un bloc « Demande d'origine » absent ou vidé.

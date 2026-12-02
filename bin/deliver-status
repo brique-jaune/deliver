@@ -31,17 +31,35 @@ if [ "${1:-}" = "--check" ]; then
     exit 0
 fi
 
+check_number() {
+    case "$1" in
+        '' | *[!0-9]*)
+            echo "numéro d'issue invalide : $1" >&2
+            exit 1
+            ;;
+    esac
+}
+
+if [ "${1:-}" = "--get" ]; then
+    if [ "$#" -ne 2 ]; then
+        echo "usage : deliver-status --get <numéro d'issue>" >&2
+        exit 1
+    fi
+    check_number "$2"
+    if ! items=$(project_items ""); then
+        echo "projet $BOARD_NUMBER de $BOARD_OWNER illisible ($SCOPE_HINT)." >&2
+        exit 1
+    fi
+    jq -r --argjson number "$((10#$2))" '[.[] | select(.number == $number) | .status] | first // empty' <<< "$items"
+    exit 0
+fi
+
 if [ "$#" -ne 2 ]; then
-    echo "usage : deliver-status <numéro d'issue> <rôle ou colonne> | deliver-status --check" >&2
+    echo "usage : deliver-status <numéro d'issue> <rôle ou colonne> | deliver-status --get <numéro d'issue> | deliver-status --check" >&2
     exit 1
 fi
 number="$1"
-case "$number" in
-    '' | *[!0-9]*)
-        echo "numéro d'issue invalide : $number" >&2
-        exit 1
-        ;;
-esac
+check_number "$number"
 case "$2" in
     ready) status=$STATUS_READY ;;
     inProgress | in_progress | in-progress) status=$STATUS_IN_PROGRESS ;;
