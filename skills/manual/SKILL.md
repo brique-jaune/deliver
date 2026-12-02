@@ -104,6 +104,8 @@ Taille M · PR #76 · démarrée à 14:05
 
 ## 2. Cadrage et taille
 
+Issue préparée par `/deliver:prepare` (corps qui commence par `<!-- deliver:prepared -->`) : elle sert de base au cadrage. Sa taille, ses hypothèses, sa proposition et ses acceptance criteria sont repris ; la taille n'est revue que si le code la contredit, et l'écart rejoint « Décisions prises pour toi ». Si sa ligne « Préparation » dit des questions en attente, celles du dernier commentaire `<!-- deliver:questions -->` qu'aucun commentaire ultérieur ne tranche se traitent comme toute question : la recommandation s'applique, sinon c'est un blocage réel.
+
 Lire les fichiers listés par `deliver-config get '.conventions[]'` qui concernent le sujet (un dossier : les fichiers du sujet qu'il contient), la spec fonctionnelle si une règle métier change, et le code concerné. Classer :
 
 - **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de validation, et pas de sous-agent pour le code (les relectures à contexte neuf des étapes 5 et 7 s'appliquent quand même).
@@ -161,6 +163,7 @@ Reporter les changements dans les fichiers de `conventions` du sujet (le fichier
 ## 7. Vérification finale
 
 - `deliver-run verify` doit passer. Après un échec, corriger puis relancer `deliver-run verify`.
+- Issue préparée : chaque acceptance criterion se vérifie (test, parcours e2e ou capture) ; un critère non vérifié va sous « ce qui n'a pas été vérifié ».
 - `deliver-run e2e` si un parcours utilisateur change. Code 78 (non configurée) : le dire dans le rapport, sous « ce qui n'a pas été vérifié ».
 - UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions. La comparaison ne se fait pas dans la session, qui a conçu la maquette et écrit le code : elle part dans un sous-agent à contexte neuf. Son brief ne donne que les chemins des captures des vraies pages, ceux des captures validées de la maquette (sans maquette, en taille S : l'issue ou la demande d'origine, qui dit le résultat attendu) et les fichiers de conventions de design du projet, sans rien dire du code ni des choix faits. Il compare image contre image, en lecture seule, et rend la liste des écarts (page, taille, ce qui diffère). La session corrige, refait les captures et relance un nouveau sous-agent, jusqu'à ce qu'il n'en signale plus ; un écart gardé exprès va dans la PR avec sa raison.
 - `git status` ne montre que les changements voulus, tous commités.
@@ -181,6 +184,8 @@ Reporter les changements dans les fichiers de `conventions` du sujet (le fichier
 ## Test plan
 - [x] `<commande verify>` : vert
 - [x] <tests ajoutés, e2e, contrôle visuel contre la maquette>
+- [x] <acceptance criterion vérifié>
+- [ ] <acceptance criterion non vérifié> : <raison>
 - [ ] <ce qui n'a pas été vérifié>
 
 Closes #N
@@ -188,7 +193,7 @@ Closes #N
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
-`<commande verify>` est la valeur de `deliver-config get .commands.verify`. `Closes #N` seulement si l'entrée était une issue. Les points de relecture écartés vont sous « Decisions taken for you ».
+`<commande verify>` est la valeur de `deliver-config get .commands.verify`. `Closes #N` seulement si l'entrée était une issue. Les points de relecture écartés vont sous « Decisions taken for you ». Issue préparée : ses acceptance criteria sont tous repris dans « Test plan » ; les cases du corps de l'issue ne sont pas modifiées.
 
 Puis directement l'étape 9 : aucune surveillance des checks de la PR.
 
