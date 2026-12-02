@@ -19,7 +19,7 @@ Le plugin est générique : il ne connaît ni l'outillage ni les conventions du 
 - Toucher l'arbre de travail du dépôt principal, que l'utilisateur et ses autres sessions utilisent.
 - Reprendre une issue sortie de « besoin d'un humain » sans relire les commentaires : la livraison repart des réponses, pas de son ancienne idée.
 - Laisser des worktrees orphelins s'accumuler une fois l'issue terminée.
-- Changer un marqueur de commentaire (`<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:done -->`) ou le nom du verrou (`auto-deliver.lock`).
+- Changer un marqueur de commentaire (`<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:done -->`, `<!-- deliver:questions -->`, et `<!-- deliver:prepared sha=… at=… -->` en tête d'un corps d'issue) ou le nom du verrou (`auto-deliver.lock`).
 - Remplacer la liste des options du champ de statut sans leurs identifiants : la mutation `updateProjectV2Field` remplace toute la liste, et une option renvoyée sans son `id` est recréée, ce qui retire leur statut aux cartes.
 
 ## Orchestration
@@ -95,6 +95,16 @@ Les commandes du projet passent par `deliver-run`, lancé à la racine du worktr
 4. Commandes, conventions, préfixes de branche : détectés ou demandés, valeurs actuelles en défaut.
 5. Écriture du fichier après accord sur le diff affiché, puis `deliver-config check` et `deliver-status --check`.
 6. Permissions et refus proposés pour `.claude/settings.json`, écrits après accord.
+
+## `/deliver:prepare`
+
+Pour qu'une issue posée en « prête » se livre sans pause ni question en cours de route, `/deliver:prepare #N` réécrit son corps en ticket : marqueur `<!-- deliver:prepared sha=<empreinte> at=<horodatage> -->` (empreinte du corps écrit, sans espaces de fin ni lignes vides, et heure du passage prise par `date -u` avant la lecture des commentaires), ligne d'état (prête ou questions en attente, taille estimée S, M ou L), Contexte (besoin, existant avec `chemin:ligne`, hors périmètre, hypothèses), Proposition fonctionnelle et technique, Acceptance criteria à cocher, et la demande d'origine conservée telle quelle dans un bloc replié.
+
+Une inconnue dont une réponse se défend devient une hypothèse écrite dans le ticket ; une inconnue sans réponse défendable part dans un commentaire `<!-- deliver:questions -->` aux questions lettrées. On relance la commande après les réponses : une empreinte différente signale une modification humaine du corps, qui compte comme une réponse ; les réponses sont les commentaires `OWNER`, `MEMBER` ou `COLLABORATOR`, sans marqueur `<!-- deliver:… -->`, postés après l'heure du marqueur. Même empreinte et aucune réponse : rien n'est réécrit ni reposté. Elle refuse une issue fermée, dont la livraison a commencé (worktree `deliver-<N>`) ou dans la colonne `ready` ou `inProgress` (`deliver-status --get`), que la boucle prendrait pendant la préparation avec l'ancien corps, et refait ce contrôle juste avant d'écrire.
+
+Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché, car passer l'issue en `ready` lancerait la livraison. `/deliver:manual` part du ticket préparé au cadrage, vérifie chaque acceptance criterion à la vérification finale et les reprend dans le « Test plan » de la PR, sans cocher le corps de l'issue.
+
+Écartée : une colonne « à préparer » traitée par `deliver-tick`, plus automatique, mais qui touchait la configuration, `/deliver:setup`, la boucle et leurs tests.
 
 ## Hook
 

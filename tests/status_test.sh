@@ -127,4 +127,39 @@ test_check_reports_unreadable_project() {
     assert_contains "$output" "gh auth refresh -s project" "piste"
 }
 
+test_get_prints_the_column_of_the_issue() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "$(item_node 12 Ready)" "$(item_node 123 "In progress")")"
+    output=$("$STATUS" --get 12)
+    assert_eq "0" "$?" "code de sortie"
+    assert_eq "Ready" "$output" "colonne"
+    assert_contains "$(stub_log)" "$(items_call "is:issue repo:acme/widgets")" "lecture du board"
+}
+
+test_get_prints_nothing_for_an_issue_off_the_board() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "$(item_node 123 Ready)" "$(item_node 12 Ready acme/other)")"
+    output=$("$STATUS" --get 12)
+    assert_eq "0" "$?" "code de sortie"
+    assert_eq "" "$output" "aucune colonne"
+}
+
+test_get_refuses_an_invalid_issue_number() {
+    local output
+    output=$("$STATUS" --get 12a 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "numéro d'issue invalide" "message"
+}
+
+test_get_reports_an_unreadable_board() {
+    local output
+    stub_repo
+    stub_exit gh.api-graphql 1
+    output=$("$STATUS" --get 12 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "gh auth refresh -s project" "piste"
+}
+
 run_tests
