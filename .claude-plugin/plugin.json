@@ -1,5 +1,5 @@
 {
   "name": "deliver",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "D'une issue GitHub à une PR prête à fusionner : /deliver:prepare (issue réécrite en ticket prêt à livrer), /deliver:manual, /deliver:auto (boucle sur les issues prêtes d'un projet GitHub) et /deliver:setup, configurés par .claude/deliver.json."
 }

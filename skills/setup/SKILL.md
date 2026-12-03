@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Configure le dépôt courant pour le plugin deliver (board GitHub, rôle de chaque colonne de statut, commandes du projet, conventions, permissions) en écrivant `.claude/deliver.json` et `.claude/settings.json`. Interactif et rejouable, ne change rien sans accord.
+description: Configure le dépôt courant pour le plugin deliver (board GitHub, rôle de chaque colonne de statut, commandes du projet, conventions, réglages locaux de la boucle, permissions) en écrivant `.claude/deliver.json`, `.claude/deliver.local.json` et `.claude/settings.json`. Interactif et rejouable, ne change rien sans accord.
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ Configure le dépôt courant pour `/deliver:manual` et `/deliver:auto`. Concepti
 
 ## Règles
 
-- **Aucune écriture sans accord** : ni `.claude/deliver.json`, ni `.claude/settings.json`, ni le board (projet créé, options ajoutées). Avant chaque écriture de fichier, montrer le diff complet entre le fichier actuel et le fichier proposé, puis demander l'accord.
+- **Aucune écriture sans accord** : ni `.claude/deliver.json`, ni `.claude/deliver.local.json`, ni `.gitignore`, ni `.claude/settings.json`, ni le board (projet créé, options ajoutées). Avant chaque écriture de fichier, montrer le diff complet entre le fichier actuel et le fichier proposé, puis demander l'accord.
 - Chaque choix passe par `AskUserQuestion`, avec la valeur recommandée en premier. **Rejoué sur un dépôt déjà configuré**, chaque question propose la valeur existante (lue par `deliver-config get …`) comme défaut, et rien ne change sans accord.
 - Une étape qui échoue s'arrête en relayant le message et en disant comment corriger ; rien n'est écrit à moitié.
 - Toutes les commandes se lancent depuis la racine du dépôt (`git rev-parse --show-toplevel`).
@@ -60,14 +60,20 @@ Puis les autres clés :
 - `conventions` : fichiers et dossiers qui font foi pour le code (instructions des agents, conventions, spec fonctionnelle), lus au cadrage de chaque livraison.
 - `taskWorktreeLinks` : chemins (dépendances installées, par exemple) liés par lien symbolique du worktree de livraison vers les worktrees de tâche des sous-agents, jamais commités.
 - `branchPrefixes` : types de branche permis (défaut `feat`, `fix`, `chore`, `docs`, `refactor`).
-- `loop` : `interval` (format de `/loop`, défaut `5m`), `maxParallel` (livraisons simultanées, défaut `2`), `stallMinutes` (minutes sans activité avant de passer une session dans la colonne du rôle `needsHuman`, défaut `45`).
+- `loop` : `interval` (format de `/loop`, défaut `5m`), `maxParallel` (livraisons simultanées, défaut `2`), `stallMinutes` (minutes sans activité avant de passer une session dans la colonne du rôle `needsHuman`, défaut `45`). Ce sont les valeurs partagées par l'équipe ; chacun peut les remplacer pour sa machine à l'étape 6.
 - `language` : `fr`, seule langue des textes.
 
 ## 5. Écrire `.claude/deliver.json`
 
 Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`), `loop` (`interval`, `maxParallel`, `stallMinutes`), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
 
-## 6. Permissions de `.claude/settings.json`
+## 6. Réglages locaux : `.claude/deliver.local.json`
+
+Fichier propre à l'utilisateur, à la racine du dépôt principal (`deliver-config path --local`), jamais versionné, qui remplace des valeurs de `loop` pour sa machine. Seule la clé `loop` (`interval`, `maxParallel`, `stallMinutes`) y est permise. Demander si l'utilisateur veut régler la boucle autrement que l'équipe ; rejoué, proposer les valeurs locales actuelles (lues dans le fichier). Non : ne rien écrire et passer à la suite.
+
+Oui : demander chaque valeur, la valeur partagée en défaut, et n'écrire que celles qui en diffèrent. Montrer le diff, écrire après accord, puis `deliver-config check`, sortie relayée. Si `.claude/deliver.local.json` n'est pas ignoré par git (`git check-ignore -q .claude/deliver.local.json` échoue), proposer d'ajouter la ligne `/.claude/deliver.local.json` au `.gitignore` du dépôt, diff montré, après accord.
+
+## 7. Permissions de `.claude/settings.json`
 
 Proposer d'ajouter à `permissions.allow` :
 
@@ -80,6 +86,6 @@ Et à `permissions.deny` : `Bash(git push --force *)`, `Bash(git push -f *)`, `B
 
 Fusionner avec le fichier existant sans rien retirer ni réordonner (entrées déjà présentes gardées, doublons évités, autres clés intactes). Montrer le diff, écrire après accord ; refus : ne rien écrire et passer à la suite.
 
-## 7. Fin
+## 8. Fin
 
-Résumé court : board (propriétaire, numéro, champ), colonnes par rôle, commandes configurées, fichiers écrits ou laissés tels quels. Puis l'étape suivante : `/deliver:auto` pour livrer les issues de la colonne du rôle `ready`, ou `/deliver:manual #N` pour une seule issue.
+Résumé court : board (propriétaire, numéro, champ), colonnes par rôle, commandes configurées, réglages locaux de la boucle, fichiers écrits ou laissés tels quels. Puis l'étape suivante : `/deliver:auto` pour livrer les issues de la colonne du rôle `ready`, ou `/deliver:manual #N` pour une seule issue.

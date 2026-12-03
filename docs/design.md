@@ -83,7 +83,7 @@ voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa
 
 ## Configuration
 
-`.claude/deliver.json` est lu par `jq` depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal ; `DELIVER_CONFIG` l'impose. `deliver-config check` valide le fichier (règles et défauts dans `README.md`) ; tous les exécutables qui lisent le board le valident d'abord et renvoient vers `/deliver:setup` en cas d'erreur.
+`.claude/deliver.json` est lu par `jq` depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal ; `DELIVER_CONFIG` l'impose. Les réglages locaux de `.claude/deliver.local.json` (dépôt principal, jamais versionné, `DELIVER_LOCAL_CONFIG` l'impose) remplacent les valeurs de `loop`, et seulement elles : le rythme et le plafond de la boucle dépendent de la machine, pas du dépôt. Les deux fichiers sont validés chacun de leur côté, puis fusionnés. `deliver-config check` valide le fichier (règles et défauts dans `README.md`) ; tous les exécutables qui lisent le board le valident d'abord et renvoient vers `/deliver:setup` en cas d'erreur.
 
 Les commandes du projet passent par `deliver-run`, lancé à la racine du worktree courant, avec `DELIVER_ROOT` et `DELIVER_WORKTREE` exportés ; une commande facultative absente rend le code 78 (EX_CONFIG, choisi pour ne pas se confondre avec le code d'une commande configurée), que les skills et `deliver-clean` comprennent comme « rien à faire ».
 
@@ -94,7 +94,8 @@ Les commandes du projet passent par `deliver-run`, lancé à la racine du worktr
 3. Rôles : chaque rôle associé à une colonne existante, ou à créer par `deliver-board add-options`, qui renvoie toutes les options existantes avec leur `id`, leur couleur et leur description, plus les nouvelles.
 4. Commandes, conventions, préfixes de branche : détectés ou demandés, valeurs actuelles en défaut.
 5. Écriture du fichier après accord sur le diff affiché, puis `deliver-config check` et `deliver-status --check`.
-6. Permissions et refus proposés pour `.claude/settings.json`, écrits après accord.
+6. Réglages locaux de la boucle, s'ils diffèrent des valeurs partagées : `.claude/deliver.local.json` écrit après accord, et sa ligne proposée au `.gitignore` s'il n'est pas ignoré.
+7. Permissions et refus proposés pour `.claude/settings.json`, écrits après accord.
 
 ## `/deliver:prepare`
 
