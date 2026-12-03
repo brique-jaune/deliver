@@ -42,6 +42,7 @@ Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la 
 ## Commandes
 
 - `/deliver:setup` : configure le dépôt courant (board, rôle de chaque colonne, commandes du projet, conventions, permissions). Interactif, rejouable : chaque question propose la valeur actuelle, rien n'est écrit sans accord.
+- `/deliver:config` : affiche la configuration effective du dépôt courant, une ligne par valeur avec son origine (`dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`). Lecture seule.
 - `/deliver:prepare <#issue>` : réécrit l'issue en ticket prêt à livrer (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et pose dans un commentaire de l'issue (`<!-- deliver:questions -->`) les questions dont seul l'humain a la réponse ; à relancer après les réponses, qu'il intègre au ticket. Lecture seule du dépôt, ne touche pas au board et refuse une issue « prête » ou « en cours », que la boucle prendrait pendant la préparation : passer l'issue dans la colonne « prête » reste un geste humain. Interactif : `gh issue edit` demande l'autorisation, il n'a pas d'entrée dans les permissions ci-dessous.
 - `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
 - `/deliver:auto [tick]` : vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval> /deliver:auto tick`. Chaque passage lance `deliver-tick`.
@@ -106,6 +107,16 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `branchPrefixes` | non | `["feat", "fix", "chore", "docs", "refactor"]` | préfixes de branche permis (`type/sujet-court`) |
 | `language` | non | `fr` | langue des textes ; seul `fr` existe |
 
+### Réglages locaux : `.claude/deliver.local.json`
+
+Chaque utilisateur peut régler la boucle pour sa machine sans toucher au fichier versionné : `.claude/deliver.local.json`, à la racine du dépôt principal, jamais commité (à ajouter au `.gitignore` du dépôt cible). Seule la clé `loop` s'y règle ; chaque valeur donnée remplace celle de `.claude/deliver.json`, les autres restent celles du fichier partagé ou les défauts.
+
+```json
+{ "loop": { "interval": "2m", "maxParallel": 4 } }
+```
+
+Il est lu depuis le dépôt principal même dans un worktree ; la variable `DELIVER_LOCAL_CONFIG` impose un autre fichier. Ses valeurs suivent les règles du tableau ci-dessus ; une clé hors de `loop`, ou inconnue dans `loop`, est refusée. `deliver-config check` le nomme quand il existe, `deliver-config path --local` donne son chemin.
+
 Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. Toute autre clé de `commands` doit être une chaîne.
 
 ### Commandes du projet
@@ -138,7 +149,7 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 
 | Exécutable | Rôle |
 |---|---|
-| `deliver-config check \| get <filtre jq> \| path` | valide la configuration (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. »), lit une valeur avec les défauts appliqués, donne le fichier lu |
+| `deliver-config check \| get <filtre jq> \| show \| path [--local]` | valide la configuration et les réglages locaux (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. »), lit une valeur avec les réglages locaux et les défauts appliqués, liste chaque valeur effective avec son origine, donne le fichier lu (`--local` : celui des réglages locaux) |
 | `deliver-run <nom> [arguments…]` | lance une commande du projet |
 | `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), compte rendu d'une ligne par issue, puis ménage |
 | `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur l'issue, en l'ajoutant au board au besoin |

@@ -93,6 +93,17 @@ test_loop_settings_come_from_config() {
     assert_contains "$output" "#69 en attente (plafond)" "69"
 }
 
+test_local_file_sets_the_ceiling() {
+    local output
+    config_set '.loop.maxParallel = 1'
+    printf '%s\n' '{"loop": {"maxParallel": 2}}' > "$SANDBOX/main/.claude/deliver.local.json"
+    issues 68 69 70
+    output=$("$TICK")
+    assert_contains "$output" "#68 lancée" "68"
+    assert_contains "$output" "#69 lancée" "69"
+    assert_contains "$output" "#70 en attente (plafond)" "70"
+}
+
 test_invalid_config_aborts_before_anything() {
     local output
     config_set 'del(.statuses.done)'
