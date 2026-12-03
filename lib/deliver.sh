@@ -15,13 +15,22 @@ DELIVER_DEFAULTS='
 | .branchPrefixes //= ["feat", "fix", "chore", "docs", "refactor"]
 | .language //= "fr"'
 
-DELIVER_VALIDATION='
+DELIVER_RULES='
 def at(f): try f catch null;
 def filled: type == "string" and length > 0;
 def name: filled and (contains("\"") | not);
 def positive: type == "number" and . == floor and . > 0;
 def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
+def loop_keys: ["interval", "maxParallel", "stallMinutes"];
+def loop_error($key; $value):
+    if $key == "interval" then
+        if ($value | type == "string" and test("^[0-9]+[smhd]$")) then empty else "loop.interval : durée au format de /loop attendue (5m, 1h…)" end
+    elif $key == "maxParallel" or $key == "stallMinutes" then
+        if ($value | positive) then empty else "loop.\($key) : entier positif attendu" end
+    else "loop.\($key) : clé inconnue" end;'
+
+DELIVER_VALIDATION="$DELIVER_RULES"'
 def roles: ["ready", "inProgress", "needsHuman", "inReview", "done"];
 check(.board.owner; filled; "board.owner : chaîne non vide attendue"),
 check(.board.number; positive; "board.number : entier positif attendu"),
@@ -29,9 +38,7 @@ check(.board.statusField; name; "board.statusField : chaîne non vide sans guill
 (roles[] as $role | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
 ((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
-check(.loop.interval; type == "string" and test("^[0-9]+[smhd]$"); "loop.interval : durée au format de /loop attendue (5m, 1h…)"),
-check(.loop.maxParallel; positive; "loop.maxParallel : entier positif attendu"),
-check(.loop.stallMinutes; positive; "loop.stallMinutes : entier positif attendu"),
+(loop_keys[] as $key | loop_error($key; at(.loop[$key]))),
 check(.commands; type == "object"; "commands : objet attendu"),
 check(.commands.verify; filled; "commands.verify : commande obligatoire, chaîne non vide attendue"),
 (.commands | objects | to_entries[] | select(.key != "verify" and (.value | type) != "string") | "commands.\(.key) : chaîne attendue"),
@@ -39,6 +46,11 @@ check(.conventions; texts; "conventions : tableau de chaînes attendu"),
 check(.taskWorktreeLinks; texts; "taskWorktreeLinks : tableau de chaînes attendu"),
 check(.branchPrefixes; texts; "branchPrefixes : tableau de chaînes attendu"),
 check(.language; type == "string"; "language : chaîne attendue")'
+
+DELIVER_LOCAL_VALIDATION="$DELIVER_RULES"'
+(keys[] | select(. != "loop") | "\(.) : seule la clé loop se règle localement"),
+(select(has("loop")) | .loop
+    | if type == "object" then to_entries[] | loop_error(.key; .value) else "loop : objet attendu" end)'
 
 main_root() {
     if [ -n "${AUTO_DELIVER_ROOT:-}" ]; then
@@ -64,17 +76,44 @@ config_path() {
     echo "$root/.claude/deliver.json"
 }
 
+# Per-user settings, never versioned: only the loop is set there, over the
+# shared file. Always read from the main repository, since a worktree has no
+# copy of an untracked file.
+local_config_path() {
+    if [ -n "${DELIVER_LOCAL_CONFIG:-}" ]; then
+        echo "$DELIVER_LOCAL_CONFIG"
+        return
+    fi
+    local root
+    root=$(main_root) || root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$PWD
+    echo "$root/.claude/deliver.local.json"
+}
+
+json_object() {
+    jq -e -s 'length == 1 and (.[0] | type) == "object"' "$1" > /dev/null 2>&1
+}
+
 config_errors() {
     local file="$1"
     if [ ! -f "$file" ]; then
         echo "configuration absente : $file"
         return
     fi
-    if ! jq -e -s 'length == 1 and (.[0] | type) == "object"' "$file" > /dev/null 2>&1; then
+    if ! json_object "$file"; then
         echo "configuration illisible, un objet JSON est attendu : $file"
         return
     fi
     jq -r "$DELIVER_DEFAULTS | $DELIVER_VALIDATION" "$file"
+}
+
+local_config_errors() {
+    local file="$1"
+    [ -f "$file" ] || return 0
+    if ! json_object "$file"; then
+        echo "réglages locaux illisibles, un objet JSON est attendu : $file"
+        return
+    fi
+    jq -r --arg file "$file" "$DELIVER_LOCAL_VALIDATION | \"\\(.) (\\(\$file))\"" "$file"
 }
 
 config_get() {
@@ -82,16 +121,23 @@ config_get() {
 }
 
 load_config() {
-    local file errors
+    local file local_file errors
     file=$(config_path)
-    errors=$(config_errors "$file")
+    local_file=$(local_config_path)
+    errors=$(config_errors "$file"; local_config_errors "$local_file")
     if [ -n "$errors" ]; then
         printf '%s\n' "$errors" >&2
         echo "$DELIVER_SETUP_HINT" >&2
         return 1
     fi
     DELIVER_CONFIG_FILE=$file
-    DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
+    DELIVER_LOCAL_CONFIG_FILE=""
+    if [ -f "$local_file" ]; then
+        DELIVER_LOCAL_CONFIG_FILE=$local_file
+        DELIVER_CONFIG_JSON=$(jq -c -s ".[0] * {loop: (.[1].loop // {})} | $DELIVER_DEFAULTS" "$file" "$local_file")
+    else
+        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
+    fi
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)
     STATUS_FIELD=$(config_get .board.statusField)

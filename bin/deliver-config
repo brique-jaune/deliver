@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
 usage() {
-    echo "usage : deliver-config check | get <filtre jq> | path" >&2
+    echo "usage : deliver-config check | get <filtre jq> | path [--local]" >&2
     exit 1
 }
 
@@ -14,6 +14,7 @@ case "${1:-}" in
         [ "$#" -eq 1 ] || usage
         load_config || exit 1
         echo "configuration valide : $DELIVER_CONFIG_FILE"
+        [ -z "$DELIVER_LOCAL_CONFIG_FILE" ] || echo "réglages locaux : $DELIVER_LOCAL_CONFIG_FILE"
         ;;
     get)
         [ "$#" -eq 2 ] || usage
@@ -21,8 +22,11 @@ case "${1:-}" in
         config_get "$2"
         ;;
     path)
-        [ "$#" -eq 1 ] || usage
-        config_path
+        case "$#:${2:-}" in
+            1:) config_path ;;
+            2:--local) local_config_path ;;
+            *) usage ;;
+        esac
         ;;
     *)
         usage

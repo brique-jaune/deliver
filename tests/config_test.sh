@@ -163,6 +163,80 @@ test_environment_variable_imposes_the_file() {
     assert_eq "initech" "$(DELIVER_CONFIG="$SANDBOX/other.json" "$CONFIG_BIN" get .board.owner)" "valeur"
 }
 
+write_local() {
+    printf '%s\n' "$1" > "$SANDBOX/main/.claude/deliver.local.json"
+}
+
+assert_local_invalid() {
+    local output
+    write_local "$1"
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_eq "1" "$?" "code de sortie pour $1"
+    assert_contains "$output" "$2" "erreur pour $1"
+    assert_contains "$output" "$SANDBOX/main/.claude/deliver.local.json" "fichier nommé pour $1"
+    assert_eq "$HINT" "$(tail -n 1 <<< "$output")" "renvoi pour $1"
+}
+
+test_local_file_overrides_the_loop() {
+    config_set '.loop = {interval: "10m", maxParallel: 3, stallMinutes: 30}'
+    write_local '{"loop": {"maxParallel": 5}}'
+    assert_eq "5" "$("$CONFIG_BIN" get .loop.maxParallel)" "valeur locale"
+    assert_eq "10m" "$("$CONFIG_BIN" get .loop.interval)" "valeur partagée"
+    assert_eq "30" "$("$CONFIG_BIN" get .loop.stallMinutes)" "autre valeur partagée"
+}
+
+test_local_file_overrides_the_defaults() {
+    write_local '{"loop": {"interval": "2m", "stallMinutes": 90}}'
+    assert_eq "2m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
+    assert_eq "90" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
+    assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "défaut"
+}
+
+test_check_names_the_local_file() {
+    local output
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_not_contains "$output" "deliver.local.json" "sans fichier local"
+    write_local '{"loop": {"maxParallel": 1}}'
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$output" "configuration valide : $CONFIG" "fichier partagé"
+    assert_contains "$output" "réglages locaux : $SANDBOX/main/.claude/deliver.local.json" "fichier local"
+}
+
+test_each_invalid_local_value_is_reported() {
+    assert_local_invalid '{"loop": {"maxParallel": 0}}' "loop.maxParallel : entier positif attendu"
+    assert_local_invalid '{"loop": {"interval": "5 minutes"}}' "loop.interval"
+    assert_local_invalid '{"loop": {"stallMinutes": "45"}}' "loop.stallMinutes"
+    assert_local_invalid '{"loop": {"parallel": 3}}' "loop.parallel : clé inconnue"
+    assert_local_invalid '{"loop": 3}' "loop : objet attendu"
+    assert_local_invalid '{"board": {"owner": "globex"}}' "board : seule la clé loop se règle localement"
+    assert_local_invalid '[]' "réglages locaux illisibles"
+    assert_local_invalid '{"loop":' "réglages locaux illisibles"
+}
+
+test_shared_file_is_validated_without_the_local_one() {
+    local output
+    config_set '.loop.maxParallel = 0'
+    write_local '{"loop": {"maxParallel": 4}}'
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "loop.maxParallel" "erreur du fichier partagé"
+}
+
+test_local_file_is_read_from_the_main_repository() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    write_local '{"loop": {"maxParallel": 6}}'
+    assert_eq "6" "$(cd "$worktree" && "$CONFIG_BIN" get .loop.maxParallel)" "depuis un worktree"
+    assert_eq "$SANDBOX/main/.claude/deliver.local.json" "$(cd "$worktree" && "$CONFIG_BIN" path --local)" "chemin"
+}
+
+test_environment_variable_imposes_the_local_file() {
+    printf '%s\n' '{"loop": {"maxParallel": 7}}' > "$SANDBOX/mine.json"
+    assert_eq "$SANDBOX/mine.json" "$(DELIVER_LOCAL_CONFIG="$SANDBOX/mine.json" "$CONFIG_BIN" path --local)" "chemin"
+    assert_eq "7" "$(DELIVER_LOCAL_CONFIG="$SANDBOX/mine.json" "$CONFIG_BIN" get .loop.maxParallel)" "valeur"
+}
+
 test_unknown_subcommand_shows_usage() {
     local output
     output=$("$CONFIG_BIN" frobnicate 2>&1)
