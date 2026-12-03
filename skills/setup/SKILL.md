@@ -57,7 +57,7 @@ Expliquer chaque commande avec son appelant et ses arguments :
 
 Puis les autres clés :
 
-- `conventions` : fichiers et dossiers qui font foi pour le code (instructions des agents, conventions, spec fonctionnelle), lus au cadrage de chaque livraison.
+- `conventions` : fichiers et dossiers qui font foi pour le code (instructions des agents, conventions, spec fonctionnelle), lus au cadrage de chaque livraison. Le test E2E de `/deliver:manual` y cherche comment peupler la base de l'environnement d'un worktree (seed, fixtures, script, client de la base) : si aucun fichier proposé ne le dit, le signaler à l'utilisateur, sans rien écrire dans ses conventions.
 - `taskWorktreeLinks` : chemins (dépendances installées, par exemple) liés par lien symbolique du worktree de livraison vers les worktrees de tâche des sous-agents, jamais commités.
 - `branchPrefixes` : types de branche permis (défaut `feat`, `fix`, `chore`, `docs`, `refactor`).
 - `loop` : `interval` (format de `/loop`, défaut `5m`), `maxParallel` (livraisons simultanées, défaut `2`), `stallMinutes` (minutes sans activité avant de passer une session dans la colonne du rôle `needsHuman`, défaut `45`). Ce sont les valeurs partagées par l'équipe ; chacun peut les remplacer pour sa machine à l'étape 6.
