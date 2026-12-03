@@ -237,6 +237,47 @@ test_environment_variable_imposes_the_local_file() {
     assert_eq "7" "$(DELIVER_LOCAL_CONFIG="$SANDBOX/mine.json" "$CONFIG_BIN" get .loop.maxParallel)" "valeur"
 }
 
+test_show_lists_files_and_effective_values_with_their_origin() {
+    local output
+    config_set '.loop = {interval: "10m", maxParallel: 3} | .conventions = ["AGENTS.md", "docs/"]'
+    write_local '{"loop": {"maxParallel": 5}}'
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$output" "configuration : $CONFIG" "fichier partagé"
+    assert_contains "$output" "réglages locaux : $SANDBOX/main/.claude/deliver.local.json" "fichier local"
+    assert_contains "$output" 'board.owner = "acme" (dépôt)' "valeur du dépôt"
+    assert_contains "$output" 'board.statusField = "Status" (défaut)' "défaut"
+    assert_contains "$output" 'loop.interval = "10m" (dépôt)' "loop du dépôt"
+    assert_contains "$output" 'loop.maxParallel = 5 (local)' "surcharge locale"
+    assert_contains "$output" 'loop.stallMinutes = 45 (défaut)' "défaut de loop"
+    assert_contains "$output" 'conventions = ["AGENTS.md","docs/"] (dépôt)' "tableau"
+    assert_contains "$output" 'commands.verify = "true" (dépôt)' "commande"
+}
+
+test_show_without_local_file_says_so() {
+    local output
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_contains "$output" "réglages locaux : aucun ($SANDBOX/main/.claude/deliver.local.json absent)" "absence"
+    assert_contains "$output" 'loop.maxParallel = 2 (défaut)' "défaut"
+}
+
+test_show_reports_environment_overrides() {
+    local output
+    write_local '{"loop": {"maxParallel": 5}}'
+    output=$(AUTO_DELIVER_MAX=8 AUTO_DELIVER_STALL_MINUTES=10 "$CONFIG_BIN" show 2>&1)
+    assert_contains "$output" 'loop.maxParallel = 8 (AUTO_DELIVER_MAX)' "plafond imposé"
+    assert_contains "$output" 'loop.stallMinutes = 10 (AUTO_DELIVER_STALL_MINUTES)' "délai imposé"
+}
+
+test_show_refuses_an_invalid_config() {
+    local output
+    write_local '{"loop": {"maxParallel": 0}}'
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "loop.maxParallel" "erreur"
+    assert_eq "$HINT" "$(tail -n 1 <<< "$output")" "renvoi"
+}
+
 test_unknown_subcommand_shows_usage() {
     local output
     output=$("$CONFIG_BIN" frobnicate 2>&1)

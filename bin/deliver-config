@@ -4,8 +4,47 @@ set -euo pipefail
 # shellcheck source=lib/deliver.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
+# One line per effective value, with where it comes from: the environment
+# variable read by deliver-tick, the local settings, the shared file, or the
+# default.
+SHOW_FILTER='
+def leaves: if type == "object" and length > 0
+    then to_entries[] as $entry | $entry.value | leaves | .path = [$entry.key] + .path
+    else {path: [], value: .} end;
+def found($path): (try getpath($path) catch null) != null;
+$effective | leaves
+| .path as $path | ($path | join(".")) as $key
+| if $env[$key] then .value = $env[$key].value | .origin = $env[$key].name
+  elif $path[0] == "loop" and ($local | found($path)) then .origin = "local"
+  elif ($shared | found($path)) then .origin = "dépôt"
+  else .origin = "défaut" end
+| "\($key) = \(.value | tojson) (\(.origin))"'
+
+show() {
+    local local_file env='{}'
+    local_file=$(local_config_path)
+    echo "configuration : $DELIVER_CONFIG_FILE"
+    if [ -n "$DELIVER_LOCAL_CONFIG_FILE" ]; then
+        echo "réglages locaux : $DELIVER_LOCAL_CONFIG_FILE"
+    else
+        echo "réglages locaux : aucun ($local_file absent)"
+    fi
+    echo
+    if [ -n "${AUTO_DELIVER_MAX:-}" ]; then
+        env=$(jq -c --arg value "$AUTO_DELIVER_MAX" '. + {"loop.maxParallel": {name: "AUTO_DELIVER_MAX", value: ($value | tonumber? // $value)}}' <<< "$env")
+    fi
+    if [ -n "${AUTO_DELIVER_STALL_MINUTES:-}" ]; then
+        env=$(jq -c --arg value "$AUTO_DELIVER_STALL_MINUTES" '. + {"loop.stallMinutes": {name: "AUTO_DELIVER_STALL_MINUTES", value: ($value | tonumber? // $value)}}' <<< "$env")
+    fi
+    jq -n -r --argjson effective "$DELIVER_CONFIG_JSON" \
+        --slurpfile shared "$DELIVER_CONFIG_FILE" \
+        --slurpfile local <(if [ -n "$DELIVER_LOCAL_CONFIG_FILE" ]; then cat "$DELIVER_LOCAL_CONFIG_FILE"; else echo '{}'; fi) \
+        --argjson env "$env" \
+        "\$shared[0] as \$shared | \$local[0] as \$local | $SHOW_FILTER"
+}
+
 usage() {
-    echo "usage : deliver-config check | get <filtre jq> | path [--local]" >&2
+    echo "usage : deliver-config check | get <filtre jq> | show | path [--local]" >&2
     exit 1
 }
 
@@ -20,6 +59,11 @@ case "${1:-}" in
         [ "$#" -eq 2 ] || usage
         load_config || exit 1
         config_get "$2"
+        ;;
+    show)
+        [ "$#" -eq 1 ] || usage
+        load_config || exit 1
+        show
         ;;
     path)
         case "$#:${2:-}" in
