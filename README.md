@@ -44,7 +44,7 @@ Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la 
 - `/deliver:setup` : configure le dépôt courant (board, rôle de chaque colonne, commandes du projet, conventions, permissions). Interactif, rejouable : chaque question propose la valeur actuelle, rien n'est écrit sans accord.
 - `/deliver:config` : affiche la configuration effective du dépôt courant, une ligne par valeur avec son origine (`dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`). Lecture seule.
 - `/deliver:prepare <#issue>` : réécrit l'issue en ticket prêt à livrer (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et pose dans un commentaire de l'issue (`<!-- deliver:questions -->`) les questions dont seul l'humain a la réponse ; à relancer après les réponses, qu'il intègre au ticket. Lecture seule du dépôt, ne touche pas au board et refuse une issue « prête » ou « en cours », que la boucle prendrait pendant la préparation : passer l'issue dans la colonne « prête » reste un geste humain. Interactif : `gh issue edit` demande l'autorisation, il n'a pas d'entrée dans les permissions ci-dessous.
-- `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
+- `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avant la PR, un test E2E, confié à un agent de test s'il y en a un parmi les agents disponibles (sinon `general-purpose`), peuple la base de l'environnement du worktree avec les données que demande la fonctionnalité, essaie chaque acceptance criterion comme un utilisateur, corrige les écarts et poste le tableau des essais (critère, procédure, résultat, conformité) dans un commentaire de l'issue (`<!-- deliver:e2e -->`), avec, si la livraison change l'interface, les captures qui le prouvent dans une section dépliable (aucune pour une refacto ou un ajout côté serveur) ; un écart insoluble passe par un humain. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
 - `/deliver:auto [tick]` : vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval> /deliver:auto tick`. Chaque passage lance `deliver-tick`.
 
 Toutes, sauf `/deliver:setup`, refusent de démarrer sans configuration valide et renvoient vers `/deliver:setup`.
@@ -135,8 +135,8 @@ Un script du dépôt cible s'appelle de préférence par `"$DELIVER_ROOT/scripts
 | `worktreeSetup` | `/deliver:manual` | étape 1, nouvelle livraison |
 | `resume` | `/deliver:manual` | étape 1, reprise |
 | `stop` | `/deliver:manual --auto` | pause « besoin d'un humain » |
-| `verify` | `/deliver:manual` | étape 7, avant la PR |
-| `e2e` | `/deliver:manual` | étape 7, si un parcours change |
+| `verify` | `/deliver:manual` | étape 8, avant la PR |
+| `e2e` | `/deliver:manual` | étape 8, si un parcours change |
 | `testUrls` | `/deliver:manual` | rapport final, chemins touchés en arguments |
 | `reviewUrl` | `deliver-tick` | à chaque passage, pour chaque worktree en revue (première ligne de la sortie ; rien si elle échoue) |
 | `teardown` | `deliver-clean` | avant la suppression d'un worktree, lancée dans ce worktree avec son chemin en `$1` ; un échec garde le worktree, avec la dernière ligne non vide de sa sortie d'erreur pour raison |
@@ -157,6 +157,7 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 | `deliver-status --check` | vérifie que le board est lisible et que son champ de statut a les cinq colonnes |
 | `deliver-clean` | ménage des worktrees `deliver-*` terminés |
 | `deliver-progress <N> <fichier>` | écrit ou réécrit le commentaire de suivi de l'issue (`<!-- deliver:progress -->`) |
+| `deliver-captures <N> <image>...` | publie les captures du test E2E sur la branche `deliver-e2e-captures` de origin et affiche une URL par image, figée sur le commit, pour le commentaire `<!-- deliver:e2e -->` |
 | `deliver-board projects \| create \| field \| add-options` | aides de `/deliver:setup` (projets d'un propriétaire, création et lien au dépôt, options du champ de statut, ajout d'options en gardant leurs identifiants) |
 
 ## Permissions
@@ -174,6 +175,7 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
       "Bash(deliver-status *)",
       "Bash(deliver-clean)",
       "Bash(deliver-progress *)",
+      "Bash(deliver-captures *)",
       "Bash(deliver-board *)",
       "Bash(gh issue view *)",
       "Bash(gh issue comment *)",
@@ -201,7 +203,7 @@ Seules les commandes que les sessions lancent elles-mêmes y figurent : les appe
 
 ## État
 
-Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`.
+Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
 
 ## Développement
 

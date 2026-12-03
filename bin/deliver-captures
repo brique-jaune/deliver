@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Publishes E2E screenshots so that an issue comment can show them: GitHub has
+# no API to attach an image to a comment. The images go to one orphan branch
+# of origin, never merged, in issue-<N>/<UTC time>/, built with plumbing in a
+# temporary index so that the work branch, its index and its tree stay as they
+# are. Each URL is pinned to the commit, so a later publication never changes
+# what an older comment shows. Prints one URL per image, in argument order.
+
+branch=deliver-e2e-captures
+attempts=3
+
+if [ "$#" -lt 2 ]; then
+    echo "usage : deliver-captures <numéro d'issue> <image>..." >&2
+    exit 1
+fi
+number="$1"
+shift
+case "$number" in
+    '' | *[!0-9]*)
+        echo "numéro d'issue invalide : $number" >&2
+        exit 1
+        ;;
+esac
+
+names=()
+for file in "$@"; do
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        echo "image illisible : $file" >&2
+        exit 1
+    fi
+    name=$(basename "$file")
+    shopt -s nocasematch
+    case "$name" in
+        *.png | *.jpg | *.jpeg | *.gif | *.webp) ;;
+        *)
+            shopt -u nocasematch
+            echo "pas une image (png, jpg, jpeg, gif, webp) : $file" >&2
+            exit 1
+            ;;
+    esac
+    shopt -u nocasematch
+    for seen in "${names[@]+"${names[@]}"}"; do
+        if [ "$seen" = "$name" ]; then
+            echo "deux images portent le nom $name : renommer l'une d'elles" >&2
+            exit 1
+        fi
+    done
+    names+=("$name")
+done
+
+if ! slug=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || [ -z "$slug" ]; then
+    echo "captures de #$number non publiées : dépôt GitHub introuvable." >&2
+    exit 1
+fi
+
+dir="issue-$number/$(date -u +%Y%m%dT%H%M%SZ)"
+index=$(mktemp)
+trap 'rm -f "$index"' EXIT
+
+blobs=()
+for file in "$@"; do
+    blobs+=("$(git hash-object -w -- "$file")")
+done
+
+for ((attempt = 1; attempt <= attempts; attempt++)); do
+    if ! remote=$(git ls-remote --heads origin "refs/heads/$branch"); then
+        echo "captures de #$number non publiées : origin injoignable." >&2
+        exit 1
+    fi
+    parent=""
+    if [ -n "$remote" ]; then
+        parent=${remote%%[[:space:]]*}
+        git fetch -q origin "refs/heads/$branch" \
+            || { echo "captures de #$number non publiées : lecture de $branch en échec." >&2; exit 1; }
+    fi
+
+    rm -f "$index"
+    if [ -n "$parent" ]; then
+        GIT_INDEX_FILE=$index git read-tree "$parent"
+    else
+        GIT_INDEX_FILE=$index git read-tree --empty
+    fi
+    for i in "${!names[@]}"; do
+        GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,${blobs[$i]},$dir/${names[$i]}"
+    done
+    tree=$(GIT_INDEX_FILE=$index git write-tree)
+    message="chore: E2E captures for #$number"
+    if [ -n "$parent" ]; then
+        commit=$(git commit-tree "$tree" -p "$parent" -m "$message")
+    else
+        commit=$(git commit-tree "$tree" -m "$message")
+    fi
+
+    if git push -q origin "$commit:refs/heads/$branch" 2> /dev/null; then
+        for name in "${names[@]}"; do
+            echo "https://github.com/$slug/blob/$commit/$dir/$name?raw=true"
+        done
+        exit 0
+    fi
+done
+
+echo "captures de #$number non publiées : push sur $branch refusé $attempts fois." >&2
+exit 1

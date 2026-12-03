@@ -1,6 +1,6 @@
 ---
 name: manual
-description: Transforme une issue GitHub (#N ou URL) ou une demande libre en pull request prête à fusionner (taille S, M ou L, worktree dédié, suivi sur l'issue, maquette si l'UI change, code en TDD, relecture, vérification, PR). Ne fusionne jamais, l'utilisateur valide les checks sur GitHub et fusionne lui-même.
+description: Transforme une issue GitHub (#N ou URL) ou une demande libre en pull request prête à fusionner (taille S, M ou L, worktree dédié, suivi sur l'issue, maquette si l'UI change, code en TDD, relecture, test E2E sur données préparées, vérification, PR). Ne fusionne jamais, l'utilisateur valide les checks sur GitHub et fusionne lui-même.
 argument-hint: "[--auto] <#issue | URL | demande>"
 disable-model-invocation: true
 ---
@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 Entrée : `$ARGUMENTS`
 
-Sortie attendue : une PR sur `main`, relue, documentée, `deliver-run verify` vert, que l'utilisateur n'a plus qu'à vérifier et fusionner. La session s'arrête à la PR ouverte : elle ne surveille pas la CI, dont les checks se valident sur GitHub avant la fusion. Ensuite, tant que la PR n'est pas fusionnée, la boucle de `/deliver:auto` surveille deux choses seulement, un conflit avec `main` et les commentaires d'un humain sur l'issue ou la PR, et relance la livraison en reprise dans son worktree pour les traiter.
+Sortie attendue : une PR sur `main`, relue, documentée, testée de bout en bout critère par critère, `deliver-run verify` vert, que l'utilisateur n'a plus qu'à vérifier et fusionner. La session s'arrête à la PR ouverte : elle ne surveille pas la CI, dont les checks se valident sur GitHub avant la fusion. Ensuite, tant que la PR n'est pas fusionnée, la boucle de `/deliver:auto` surveille deux choses seulement, un conflit avec `main` et les commentaires d'un humain sur l'issue ou la PR, et relance la livraison en reprise dans son worktree pour les traiter.
 
 Configuration : `.claude/deliver.json` du dépôt (`deliver-config path` donne son chemin, `deliver-config get <filtre jq>` une valeur). Les colonnes du board se désignent par rôle (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`) : leurs noms viennent de `statuses`.
 
@@ -20,23 +20,24 @@ Configuration : `.claude/deliver.json` du dépôt (`deliver-config path` donne s
 ## Pause (`--auto`)
 
 1. Commiter et pousser le travail en cours sur la branche (`git push -u origin <branche>`).
-2. `gh issue comment N --body-file <fichier>`, corps en français qui commence par la ligne `<!-- deliver:pause -->`, puis : l'étape atteinte, ce qui est fait, ce qui change et ce qui reste hors périmètre, le plan ou la spec (chemin sur la branche), le lien de la maquette publiée en artifact s'il y en a une, ce qui bloque et pourquoi aucune solution ne peut être recommandée, et les seules questions qui bloquent, lettrées (A, B, C). Une question qui a une recommandation n'est pas posée : la recommandation s'applique et rejoint « Décisions prises pour toi ». Dernière ligne : « Réponds en commentaire puis remets le ticket en <colonne> dans le projet. », où `<colonne>` est le nom de la colonne du rôle `ready`, lu par `deliver-config get .statuses.ready` et écrit en toutes lettres.
+2. `gh issue comment N --body-file <fichier>`, corps en français qui commence par la ligne `<!-- deliver:pause -->`, puis : l'étape atteinte, ce qui est fait, le lien du commentaire de test E2E si la pause vient de l'étape 7, ce qui change et ce qui reste hors périmètre, le plan ou la spec (chemin sur la branche), le lien de la maquette publiée en artifact s'il y en a une, ce qui bloque et pourquoi aucune solution ne peut être recommandée, et les seules questions qui bloquent, lettrées (A, B, C). Une question qui a une recommandation n'est pas posée : la recommandation s'applique et rejoint « Décisions prises pour toi ». Dernière ligne : « Réponds en commentaire puis remets le ticket en <colonne> dans le projet. », où `<colonne>` est le nom de la colonne du rôle `ready`, lu par `deliver-config get .statuses.ready` et écrit en toutes lettres.
 3. `deliver-status N needsHuman`.
 4. Commentaire de suivi : l'étape en ◆, ses questions sous « Questions en attente ». `deliver-run stop` (code 78 : rien à arrêter). Fin de la session : ne plus rien faire.
 
 ## Suivi sur l'issue
 
-Avec une issue en entrée (manuel ou `--auto`), l'issue porte deux commentaires de `/deliver:manual` :
+Avec une issue en entrée (manuel ou `--auto`), l'issue porte trois sortes de commentaires de `/deliver:manual` :
 
 1. **Le commentaire de suivi**, créé à l'entrée et réécrit à chaque étape, pour qu'on sache sur l'issue exactement où en est la livraison. Toujours par `deliver-progress N <fichier>` (corps entier dans un fichier du scratchpad de la session, jamais dans le dépôt) : le script ajoute le marqueur `<!-- deliver:progress -->` et l'heure de mise à jour, crée le commentaire la première fois et modifie ensuite toujours le même, reprises comprises. **Ne jamais écrire soi-même une heure nouvelle** (la session n'a pas d'horloge, une heure tapée est inventée) : chaque heure qui change à cette mise à jour (« démarrée à », début ou fin d'une étape) s'écrit `{{heure}}`, que le script remplace par l'heure réelle (heure de Paris). Il affiche l'heure écrite (`suivi de #N à jour (HH:MM)`) : la reporter telle quelle dans le corps gardé pour les mises à jour suivantes, à la place des `{{heure}}`. Les heures déjà écrites se recopient, jamais ne se corrigent ni ne s'estiment.
-2. **Le commentaire de rapport**, à l'étape 9 seulement.
+2. **Le commentaire de test E2E**, à la fin de l'étape 7 (voir « 7. Test E2E ») : un nouveau à chaque passage de l'étape, jamais une modification d'un ancien.
+3. **Le commentaire de rapport**, à l'étape 10 seulement.
 
 Corps du commentaire de suivi, en français, toujours entier (chaque mise à jour réécrit tout) :
 
 ```markdown
 ### Suivi de la livraison
 
-**Où j'en suis** : étape 4/9, Code, en cours : serveur fini, client en cours
+**Où j'en suis** : étape 4/10, Code, en cours : serveur fini, client en cours
 
 Taille M · PR #76 · démarrée à 14:05
 
@@ -52,15 +53,18 @@ Taille M · PR #76 · démarrée à 14:05
 - ▶ 4. Code (depuis 14:20) : serveur fini, client en cours
 - ○ 5. Relecture
 - ○ 6. Documentation
-- ○ 7. Vérification finale
-- ○ 8. PR
-- ○ 9. Rapport
+- ○ 7. Test E2E
+- ○ 8. Vérification finale
+- ○ 9. PR
+- ○ 10. Rapport
 
 **Relecture**
 
 - ✓ ~~[majeur] Verrou manquant~~ · corrigé
 - • [mineur] Nom peu clair · à corriger
 - – [mineur] Test redondant · écarté
+
+**Test E2E** : 4/5 conformes, 1 corrigé puis conforme · <lien du commentaire de test E2E>
 
 **PR** : <lien de la PR>
 
@@ -70,8 +74,8 @@ Taille M · PR #76 · démarrée à 14:05
 ```
 
 - Marques des étapes : ○ à venir, ▶ en cours, ◆ attend une réponse, ✓ faite, – sautée, ✗ bloquée. La note d'une étape dit sa sous-tâche en cours (« serveur fini, client en cours ») ; « Où j'en suis » reprend l'étape ouverte et sa note.
-- Les blocs « Relecture », « PR » et « Questions en attente » n'apparaissent qu'une fois qu'ils ont un contenu : points de relecture dès l'étape 5 (criticité, titre, état, rayés une fois corrigés), lien de la PR dès l'étape 8, questions seulement pendant une attente (validation, maquette, blocage, pause).
-- Reprise : partir du commentaire de suivi existant (lu avec les commentaires de l'issue à l'étape 1), en gardant les heures des étapes déjà faites (une heure qui manque reste absente, jamais devinée). Un ancien suivi à 10 étapes se réécrit sur ce modèle à 9 : l'étape « CI » et le bloc « **CI** » disparaissent, « Rapport » devient l'étape 9.
+- Les blocs « Relecture », « Test E2E », « PR » et « Questions en attente » n'apparaissent qu'une fois qu'ils ont un contenu : points de relecture dès l'étape 5 (criticité, titre, état, rayés une fois corrigés), bilan et lien du dernier commentaire de test E2E dès l'étape 7, lien de la PR dès l'étape 9, questions seulement pendant une attente (validation, maquette, blocage, pause).
+- Reprise : partir du commentaire de suivi existant (lu avec les commentaires de l'issue à l'étape 1), en gardant les heures des étapes déjà faites (une heure qui manque reste absente, jamais devinée). Un ancien suivi se réécrit sur ce modèle à 10 étapes : l'étape « CI » et le bloc « **CI** » disparaissent s'il y en a, l'étape « Test E2E » s'insère en 7 (à venir, ou sautée si la PR est déjà ouverte et que la reprise ne touche aucun critère), les étapes suivantes se décalent jusqu'à « Rapport » en 10.
 
 ## Règles permanentes
 
@@ -81,12 +85,12 @@ Taille M · PR #76 · démarrée à 14:05
 - **Sous-agents** : une étape ne se termine jamais avec un sous-agent encore en cours. La session attend le retour de chaque sous-agent de l'étape (premier plan, ou notification de fin s'il tourne en arrière-plan) avant de passer à l'étape suivante.
 - **Enchaîner sans interrompre** : s'arrêter seulement aux validations prévues ci-dessous (sans `--auto`) ou devant un blocage réel. Toute autre décision suit la recommandation et rejoint la liste « Décisions prises pour toi ».
 - **Questions** : seulement celles qui bloquent, c'est-à-dire sans solution recommandée ; une question qui a une recommandation n'est pas posée, la recommandation s'applique et rejoint « Décisions prises pour toi ». Les questions qui restent partent toutes en un seul tour, chacune avec des options lettrées (A, B, C).
-- **Commentaire de suivi toujours à jour** (avec une issue) : mis à jour par `deliver-progress` (voir « Suivi sur l'issue ») à l'entrée dans chaque étape (1 à 9), avant toute lecture, commande ou édition, une étape quittée se marquant faite dans la même mise à jour ; une étape qui ne s'applique pas (maquette sans changement d'UI) se marque sautée ; aussi avant chaque validation ou question, sur un blocage, et quand l'étape change de sous-tâche. Contenu : étape, statut, note, taille, PR, points de relecture, questions. Après une interruption, une question de l'utilisateur ou une reprise, le resynchroniser sur l'étape réelle avant de reprendre. Une étape franchie sans mise à jour du commentaire est une faute. Un échec du script se signale dans le rapport et ne bloque pas la livraison.
+- **Commentaire de suivi toujours à jour** (avec une issue) : mis à jour par `deliver-progress` (voir « Suivi sur l'issue ») à l'entrée dans chaque étape (1 à 10), avant toute lecture, commande ou édition, une étape quittée se marquant faite dans la même mise à jour ; une étape qui ne s'applique pas (maquette sans changement d'UI) se marque sautée ; aussi avant chaque validation ou question, sur un blocage, et quand l'étape change de sous-tâche. Contenu : étape, statut, note, taille, PR, points de relecture, bilan du test E2E, questions. Après une interruption, une question de l'utilisateur ou une reprise, le resynchroniser sur l'étape réelle avant de reprendre. Une étape franchie sans mise à jour du commentaire est une faute. Un échec du script se signale dans le rapport et ne bloque pas la livraison.
 - **État** : une ligne courte à chaque étape franchie (« Cadrage fait, taille M », « Serveur fini, client en cours »).
 - **Git** : branche `type/sujet-court` en anglais, `type` pris dans `deliver-config get '.branchPrefixes[]'`, jamais un préfixe de nom d'utilisateur. Commits conventionnels en anglais, terminés par la ligne d'attribution, faits au fil de l'eau : aucune étape ne se termine avec du travail non commité. Jamais de `--force` sur une branche poussée.
-- **Tests** : pendant le travail, seulement les tests des fichiers touchés. `deliver-run verify` complet une seule fois, à la fin (étape 7). Jamais deux suites qui partagent une ressource (base de test, par exemple, selon les conventions) en même temps.
+- **Tests** : pendant le travail, seulement les tests des fichiers touchés. `deliver-run verify` complet une seule fois, à la fin (étape 8). Jamais deux suites qui partagent une ressource (base de test, par exemple, selon les conventions) en même temps.
 - Les fichiers listés dans `conventions` de la configuration font foi : lire le fichier du sujet avant d'y toucher.
-- **Commentaires de la livraison** : chaque commentaire qu'elle poste commence par un marqueur `<!-- deliver:… -->` (suivi, pause, rapport). Elle ne répond jamais dans un fil de revue ni par un commentaire de PR : ses réponses aux commentaires vont dans le commentaire de rapport de l'issue. La boucle compte comme demande de retouche tout commentaire d'un humain sans marqueur : une réponse sans marqueur relancerait la livraison sur elle-même.
+- **Commentaires de la livraison** : chaque commentaire qu'elle poste commence par un marqueur `<!-- deliver:… -->` (suivi, pause, test E2E, rapport). Elle ne répond jamais dans un fil de revue ni par un commentaire de PR : ses réponses aux commentaires vont dans le commentaire de rapport de l'issue. La boucle compte comme demande de retouche tout commentaire d'un humain sans marqueur : une réponse sans marqueur relancerait la livraison sur elle-même.
 
 ## 1. Entrée
 
@@ -100,7 +104,7 @@ Taille M · PR #76 · démarrée à 14:05
    - relire la PR de la branche s'il y en a une : `gh pr view --comments`, revues (`gh pr view --json reviews`), commentaires de revue (`gh api repos/{owner}/{repo}/pulls/<numéro>/comments`), et son état de fusion (`gh pr view --json mergeable`) : `CONFLICTING`, c'est un conflit avec `main` à résoudre, signalé ou non ; une CI rouge ne se traite que si elle est signalée dans ces commentaires ou dans ceux de l'issue, sans relire ni surveiller les checks : le commentaire dit ce qui échoue, et s'il ne suffit pas pour corriger, c'est un blocage réel (« Pause » en `--auto`, qui demande l'extrait du journal) ;
    - `git log origin/main..` pour savoir ce qui est fait ;
    - worktree sale : commiter le travail en cours (`chore: wip`) avant de reprendre ;
-   - resynchroniser le commentaire de suivi et reprendre à l'étape où le travail s'était arrêté (après une PR prête : étapes 4 à 8 pour une revue ou une CI rouge signalées en commentaire, ou pour un conflit ; des commentaires qui ne demandent aucun changement (approbation, remerciement, question déjà répondue) mènent directement à l'étape 9, avec un rapport court qui dit pourquoi rien ne change ; conflit : `git merge origin/main` dans la branche, résolution, tests touchés, jamais de rebase sur une branche poussée ; l'étape 8 ne fait alors que pousser sur la PR existante, sans `gh pr create` ; puis étape 9, nouveau rapport). La reprise ne surveille pas la CI non plus.
+   - resynchroniser le commentaire de suivi et reprendre à l'étape où le travail s'était arrêté (après une PR prête : étapes 4 à 9 pour une revue ou une CI rouge signalées en commentaire, ou pour un conflit, le test E2E de l'étape 7 ne rejouant que les critères que la retouche touche, sautée avec sa raison s'il n'y en a aucun ; des commentaires qui ne demandent aucun changement (approbation, remerciement, question déjà répondue) mènent directement à l'étape 10, avec un rapport court qui dit pourquoi rien ne change ; conflit : `git merge origin/main` dans la branche, résolution, tests touchés, jamais de rebase sur une branche poussée ; l'étape 9 ne fait alors que pousser sur la PR existante, sans `gh pr create` ; puis étape 10, nouveau rapport). Après une pause posée à l'étape 7, l'étape 7 reprend entière : données préparées à nouveau, tous les critères rejoués, nouveau commentaire de test E2E. La reprise ne surveille pas la CI non plus.
 7. Sinon, `git fetch origin` : la branche du worktree part de `origin/main` à jour.
 
 ## 2. Cadrage et taille
@@ -109,7 +113,7 @@ Issue préparée par `/deliver:prepare` (corps dont la première ligne commence 
 
 Lire les fichiers listés par `deliver-config get '.conventions[]'` qui concernent le sujet (un dossier : les fichiers du sujet qu'il contient), la spec fonctionnelle si une règle métier change, et le code concerné. Classer :
 
-- **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de validation, et pas de sous-agent pour le code (les relectures à contexte neuf des étapes 5 et 7 s'appliquent quand même).
+- **S** : une seule partie du code, peu de fichiers (bug, texte, petit visuel, réglage). Pas de spec, pas de plan, pas de validation, et pas de sous-agent pour le code (les relectures à contexte neuf des étapes 5, 7 et 8 s'appliquent quand même).
 - **M** : plusieurs parties (serveur et client, par exemple), ou nouveau contrat : route, schéma de données, migration, événement. Plan de 2 ou 3 étapes, écrit dans la conversation. Sous-agents seulement si deux pistes sont vraiment indépendantes.
 - **L** : nouveau mode, nouveau domaine, refonte. Spec dans `docs/superpowers/specs/AAAA-MM-JJ-sujet-design.md` et plan dans `docs/superpowers/plans/AAAA-MM-JJ-sujet.md`, commités avant le code. Exécution par sous-agents.
 
@@ -152,7 +156,7 @@ Tout ce qui ne dépend pas d'un autre résultat part dans **le même message** :
 La session a écrit le code : elle ne le relit pas elle-même, son contexte (plan, arbitrages, justifications) l'ancrerait sur ses propres choix. La relecture part dans un sous-agent à contexte neuf, à toutes les tailles.
 
 - Une seule relecture de toute la branche contre `origin/main`, par un sous-agent lancé pour l'occasion.
-- La session attend le retour du reviewer avant toute autre action : sous-agent lancé au premier plan, ou attente de sa notification de fin s'il tourne en arrière-plan. Rien de l'étape 6 ni des suivantes (documentation, vérification, PR, rapport) ne commence pendant la relecture, et l'étape 5 ne se marque faite qu'une fois chaque point corrigé ou écarté.
+- La session attend le retour du reviewer avant toute autre action : sous-agent lancé au premier plan, ou attente de sa notification de fin s'il tourne en arrière-plan. Rien de l'étape 6 ni des suivantes (documentation, test E2E, vérification, PR, rapport) ne commence pendant la relecture, et l'étape 5 ne se marque faite qu'une fois chaque point corrigé ou écarté.
 - Son brief ne donne que la matière brute : le numéro de l'issue (ou la demande d'origine, telle quelle), la commande `git diff origin/main...HEAD` à lancer dans le worktree, les chemins de la spec ou du plan s'il y en a, les fichiers de `conventions` du sujet. Jamais de résumé de ce qui a été fait, de justification d'un choix ni d'avis sur ce qui serait solide ou fragile : le reviewer se fait son idée seul, depuis le code.
 - Mission du reviewer : lancer le skill `code-review` au niveau `high` sur la branche contre `origin/main`, puis compléter avec ce que ce skill ne voit pas seul, les écarts à l'issue, à la spec et aux conventions. Si le skill ne peut pas tourner (indisponible, échec), il fait la même relecture lui-même : bugs, écarts, cas oubliés, tests manquants, et le signale dans son retour. Lecture seule : il ne modifie rien, ne commite pas, ne pousse pas, et le skill ne corrige rien (ni `--fix` ni `--comment`). Il rend une liste de points, chacun avec sa criticité (majeur, mineur), `fichier:ligne`, le défaut et un scénario concret qui le déclenche.
 - La session principale corrige tous les points, mineurs compris, sans demander. Un point écarté l'est avec sa raison, reportée dans la PR.
@@ -162,15 +166,71 @@ La session a écrit le code : elle ne le relit pas elle-même, son contexte (pla
 
 Reporter les changements dans les fichiers de `conventions` du sujet (le fichier d'instructions racine seulement pour une règle ou un renvoi), la spec fonctionnelle et la documentation d'architecture s'il y en a, et tout ce que les conventions demandent de tenir à jour quand un sujet change (données personnelles, variables obligatoires en production…).
 
-## 7. Vérification finale
+## 7. Test E2E
 
-- `deliver-run verify` doit passer. Après un échec, corriger puis relancer `deliver-run verify`.
-- Issue préparée : chaque acceptance criterion se vérifie (test, parcours e2e ou capture) ; un critère non vérifié va sous « ce qui n'a pas été vérifié ».
+La fonctionnalité livrée s'essaie pour de vrai, comme le ferait un utilisateur, dans l'environnement du worktree, critère par critère. À toutes les tailles ; seule une livraison sans comportement observable à l'exécution (documentation seule, par exemple) saute l'étape, avec sa raison dans le suivi et le rapport.
+
+**Agent de test** : la session a écrit le code, elle ne l'essaie pas elle-même. Les données et les essais (points 2 et 3) partent dans un sous-agent à contexte neuf, choisi ainsi au début de l'étape :
+
+- parmi les types d'agents que propose l'outil `Agent` dans la session (agents du dépôt, de l'utilisateur et des plugins), celui dont le nom ou la description dit qu'il fait des tests : test de bout en bout, E2E, recette, QA, essais d'acceptance, Playwright. S'il y en a plusieurs, celui qui parle d'essais de bout en bout ou d'acceptance plutôt que de tests unitaires ; à égalité, un agent du dépôt passe avant un agent de l'utilisateur, qui passe avant un agent de plugin ;
+- aucun : `general-purpose`.
+
+Le type retenu (ou « general-purpose, aucun agent de test trouvé ») va dans le suivi, le commentaire de test E2E et le rapport. Un agent retenu qui échoue (outils qui manquent pour atteindre l'environnement, refus, sortie sans tableau) est remplacé une fois par `general-purpose`, et le rapport le dit.
+
+- Brief : seulement la matière brute : les critères (point 1), tels quels et dans leur ordre ; le chemin du worktree, son adresse ou la commande à essayer, le commit `<sha court>` à essayer ; les fichiers de `conventions` qui disent comment peupler la base et lancer l'environnement ; le chemin d'un dossier du scratchpad de la session pour le script de données et les captures ; si des captures de preuve sont attendues (point 3) ; et les règles des points 2 et 3 ci-dessous. Jamais de résumé du code, des choix faits ni de ce qui serait fragile : l'agent se fait son idée depuis l'application, comme un utilisateur.
+- Mission : préparer les données (point 2), essayer chaque critère (point 3) et rendre, pour chaque critère, la procédure suivie, le résultat constaté, les chemins des captures avec ce que chacune montre s'il y en a, et la conformité (« Conforme », « Non conforme » avec l'écart, « Non testé » avec sa raison), plus les données créées (quoi, combien, par quel moyen) et le chemin du script de données. Il ne modifie ni le code ni les tests, ne commite pas, ne pousse pas ; seul le script de données s'écrit, dans le scratchpad. Un blocage (base injoignable, environnement arrêté) se rend tel quel, sans contournement.
+- La session attend son retour (premier plan, ou notification de fin), relit les captures qu'il cite, puis traite les écarts (point 4). Chaque rejeu après correction part dans un nouvel agent du même type, avec le même brief réduit aux critères à rejouer et le commit corrigé, qui remet d'abord les données dans leur état de départ avec le script.
+
+1. **Critères** : issue préparée, ses acceptance criteria, tous, dans leur ordre et tels quels. Sinon, les critères déduits au cadrage de l'issue ou de la demande, un par comportement attendu et par cas limite retenu, chacun préfixé « déduit : ».
+2. **Données** (par l'agent de test) : peupler la base de l'environnement du worktree (démarré à l'étape 1) avec tout ce qu'il faut pour utiliser la fonctionnalité et atteindre chaque critère, cas limites compris : comptes et rôles, enregistrements liés, états de départ, volumes. Par les moyens du projet que disent les conventions (seed, fixtures, script, API, client de la base), sinon par le code du projet (modèles, ORM). Jamais la base du dépôt principal, une base partagée ou de production, ni la base de test d'une suite qui tourne. Le script de données vit dans le scratchpad de la session, rejouable sans créer de doublon, et n'est commité que si les conventions le demandent. Aucun moyen d'atteindre la base de l'environnement du worktree (pas d'environnement, base injoignable, ni convention ni code pour l'écrire) : blocage réel. Les données restent en place après l'étape : elles servent aussi aux essais de l'humain (« Tester sur tes appareils »).
+3. **Essais** (par l'agent de test) : chaque critère s'essaie de bout en bout par le chemin de l'utilisateur, sur le code commité : navigateur sans interface (Playwright) sur l'adresse du worktree pour une page, capture lue par l'agent puis par la session ; requête HTTP pour une API ; commande pour un outil en ligne de commande. **Captures de preuve**, seulement si la livraison change ce que l'utilisateur voit ou fait dans une interface (même règle que la maquette : l'UI change visiblement). Une refacto, un ajout côté serveur, une API, une tâche de fond ou un outil en ligne de commande n'en ont aucune, même si un critère s'essaie en passant par une page. Le brief dit à l'agent si des captures sont attendues. Quand elles le sont, chaque critère dont le résultat se voit dans l'interface a au moins une capture qui montre le résultat constaté, plus celles des étapes du parcours qui en font la preuve (formulaire rempli avant l'envoi, message affiché), prises sur le commit essayé et nommées `ac<n>-<étape>.png` dans le dossier du scratchpad donné par le brief. Un critère rejoué après correction garde les captures du rejeu, pas celles de l'écart. Sans capture, le résultat constaté (réponse, sortie, état relu dans la base), abrégé, va dans la colonne « Résultat ». Le résultat se constate (page affichée, réponse, état relu dans la base), il ne se déduit jamais du code, et un test automatisé ne remplace pas l'essai. Un critère qu'aucun essai ne peut atteindre dans l'environnement du worktree (service externe réel, délai de plusieurs jours…) est « Non testé », avec sa raison, et va sous « ce qui n'a pas été vérifié ».
+4. **Écart** : un critère non conforme se corrige sans demander, par la session. D'abord un test automatisé qui reproduit l'écart, constaté en échec, puis le code, les tests touchés et un commit `fix: …`. Puis l'essai du critère se rejoue, avec ceux des critères que la correction touche, sur des données remises dans leur état de départ, par un nouvel agent de test. La session a écrit ces corrections : une fois tous les critères conformes ou non testés, elles partent ensemble dans une relecture à contexte neuf, avec le brief et la mission de l'étape 5 mais sur leurs seuls commits (`git diff <commit d'avant la première correction>..HEAD`), et chaque point est corrigé ou écarté avant de clore l'étape. Un écart insoluble est un blocage réel : cause hors du code de la livraison (service, donnée ou outil qu'elle ne maîtrise pas), comportement attendu que ni l'issue ni le code ne tranchent, ou écart toujours là après deux corrections sans cause trouvée. Sans `--auto`, il devient une question dans la conversation, tableau à l'appui ; en `--auto`, le commentaire de test E2E est posté, puis « Pause ».
+5. **Commentaire** : avec une issue, à la fin de l'étape (tous les critères conformes ou non testés, ou devant un blocage), `gh issue comment N --body-file <fichier>`, corps en français, fichier dans le scratchpad :
+
+```markdown
+<!-- deliver:e2e -->
+### Test E2E
+
+Environnement : worktree `deliver-N`, commit `<sha court>`, <adresse ou commande essayée>
+Agent de test : `<type>` (ou `general-purpose`, aucun agent de test trouvé)
+Données préparées : <ce qui a été créé, combien, par quel moyen>
+
+| AC testé | Procédure | Résultat | Conformité |
+|---|---|---|---|
+| AC1 : <critère> | 1. <action><br>2. <action> | <ce qui a été constaté> | Conforme |
+| AC2 : <critère> | 1. <action> | <ce qui a été constaté après correction> | Conforme après correction |
+| AC3 : <critère> | 1. <action> | <ce qui a été constaté> | Non conforme |
+| AC4 : <critère> | aucune | <raison> | Non testé |
+
+**Corrections**
+
+- AC2 : <écart constaté>, corrigé par <sha court>, rejoué conforme.
+
+<details>
+<summary>Captures (<nombre>)</summary>
+
+**AC1 : <critère>**
+
+![AC1 : <ce que montre la capture>](<URL donnée par deliver-captures>)
+
+**AC2 : <critère>**
+
+![AC2 : <ce que montre la capture>](<URL>)
+
+</details>
+```
+
+Conformité : « Conforme », « Conforme après correction », « Non testé », et « Non conforme » seulement dans le commentaire posté devant un blocage. Dans une cellule, `|` s'écrit `\|` et un saut de ligne `<br>`. Le bloc « Corrections » n'apparaît que s'il y en a eu. La section dépliable « Captures » n'apparaît que s'il y a des captures de preuve : juste avant de poster, `deliver-captures N <capture>...` publie toutes les captures retenues (sur la branche `deliver-e2e-captures` de origin, jamais fusionnée, sans toucher à la branche du travail) et affiche une URL par capture, dans l'ordre donné ; chaque image s'écrit avec la sienne, sous le titre de son critère, dans l'ordre des critères, avec un texte alternatif qui dit ce qu'elle montre. Le script en échec : le commentaire part quand même, la section dépliable dit « Captures non publiées : <message du script> », et le rapport le reprend sous « ce qui n'a pas été vérifié ». Un commentaire posté ne se modifie plus : un nouveau passage de l'étape (reprise, retouche, correction de l'étape 8 qui touche un critère) poste un nouveau commentaire. Sans issue, le même tableau va dans la conversation, puis dans le corps de la PR et dans le rapport ; les captures, non publiées, y sont citées par leur chemin.
+
+## 8. Vérification finale
+
+- `deliver-run verify` doit passer. Après un échec, corriger puis relancer `deliver-run verify`. Une correction qui touche un critère le fait rejouer comme à l'étape 7.
+- Chaque critère a sa ligne dans le tableau du test E2E ; un critère « Non testé » va sous « ce qui n'a pas été vérifié ».
 - `deliver-run e2e` si un parcours utilisateur change. Code 78 (non configurée) : le dire dans le rapport, sous « ce qui n'a pas été vérifié ».
 - UI : captures des vraies pages, aux tailles et dans les conditions que demandent les conventions. La comparaison ne se fait pas dans la session, qui a conçu la maquette et écrit le code : elle part dans un sous-agent à contexte neuf. Son brief ne donne que les chemins des captures des vraies pages, ceux des captures validées de la maquette (sans maquette, en taille S : l'issue ou la demande d'origine, qui dit le résultat attendu) et les fichiers de conventions de design du projet, sans rien dire du code ni des choix faits. Il compare image contre image, en lecture seule, et rend la liste des écarts (page, taille, ce qui diffère). La session attend son retour avant de poursuivre (premier plan, ou notification de fin), corrige, refait les captures et relance un nouveau sous-agent, jusqu'à ce qu'il n'en signale plus ; la PR ne s'ouvre qu'après son dernier retour sans écart ; un écart gardé exprès va dans la PR avec sa raison.
 - `git status` ne montre que les changements voulus, tous commités.
 
-## 8. PR
+## 9. PR
 
 - `git push -u origin <branche>`.
 - `gh pr create --base main`, titre en commit conventionnel anglais.
@@ -185,27 +245,32 @@ Reporter les changements dans les fichiers de `conventions` du sujet (le fichier
 
 ## Test plan
 - [x] `<commande verify>` : vert
+- [x] Test E2E : <n>/<total> critères conformes (<lien du commentaire de test E2E>)
 - [x] <tests ajoutés, e2e, contrôle visuel contre la maquette>
-- [x] <acceptance criterion vérifié>
-- [ ] <acceptance criterion non vérifié> : <raison>
+- [x] <acceptance criterion> : <Conforme ou Conforme après correction>
+- [ ] <acceptance criterion> : Non testé, <raison>
 - [ ] <ce qui n'a pas été vérifié>
+
+## E2E test
+<sans issue seulement : le tableau de l'étape 7, avec ses données préparées et ses corrections>
 
 Closes #N
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
-`<commande verify>` est la valeur de `deliver-config get .commands.verify`. `Closes #N` seulement si l'entrée était une issue. Les points de relecture écartés vont sous « Decisions taken for you ». Issue préparée : ses acceptance criteria sont tous repris dans « Test plan » ; les cases du corps de l'issue ne sont pas modifiées.
+`<commande verify>` est la valeur de `deliver-config get .commands.verify`. `Closes #N` seulement si l'entrée était une issue. Les points de relecture écartés vont sous « Decisions taken for you ». Chaque critère du test E2E est repris dans « Test plan » avec sa conformité ; issue préparée : ce sont ses acceptance criteria, et les cases du corps de l'issue ne sont pas modifiées. La section « E2E test » n'existe que sans issue (avec une issue, le tableau est dans son commentaire de test E2E, dont le lien suffit).
 
-Puis directement l'étape 9 : aucune surveillance des checks de la PR.
+Puis directement l'étape 10 : aucune surveillance des checks de la PR.
 
-## 9. Rapport
+## 10. Rapport
 
 Court, en français :
 
 - lien de la PR, dont les checks restent à valider sur GitHub avant la fusion ;
 - taille retenue et ce qui a été livré ;
 - tests lancés ;
+- test E2E : bilan (conformes, corrigés, non testés), agent de test utilisé, lien du commentaire de test E2E (sans issue : le tableau), et les données préparées, restées dans l'environnement du worktree pour les essais ;
 - décisions prises pour toi : chaque question tranchée sur sa recommandation au lieu d'être posée, chaque validation passée en `--auto` (plan, spec, maquette), chacune avec « si c'est faux : … » ;
 - ce qui n'a pas été vérifié ;
 - « Tester sur tes appareils » : les URLs de test, pour essayer en vrai avant de fusionner. Les obtenir dans le worktree par `deliver-run testUrls <chemins…>`, avec les pages que la livraison touche (`/`, `/admin`…). Recopier sa sortie telle quelle. Code 78 (non configurée) : pas de section « Tester sur tes appareils ».
@@ -214,4 +279,4 @@ Dernière ligne : « À toi de fusionner. » Ne rien fusionner.
 
 Juste avant, sur une reprise après une PR prête : relire les commentaires arrivés depuis le début de la reprise et l'état de fusion de la PR ; un nouveau commentaire ou un nouveau conflit se traite avant le rapport (retour à l'étape qu'il demande), sinon la boucle ne le verrait plus, puisqu'elle ne compte que les commentaires postérieurs au dernier rapport.
 
-Puis, avec une issue : le commentaire de suivi une dernière fois (toutes les étapes closes, « Où j'en suis » : terminé, PR prête à fusionner) ; le commentaire de rapport, `gh issue comment N --body-file <fichier>`, corps qui commence par `<!-- deliver:done -->` puis donne le rapport entier ci-dessus (lien de la PR, checks à valider sur GitHub, taille et ce qui a été livré, tests lancés, décisions prises pour toi, ce qui n'a pas été vérifié, URLs de test), en Markdown ; une retouche après la PR ajoute un nouveau commentaire de rapport, jamais une modification de l'ancien ; `deliver-status N inReview`. Dans tous les cas, l'environnement du worktree reste démarré pour ces tests, jamais de `deliver-run stop` ici : le ménage de `/deliver:auto` (ou `deliver-clean`) le supprime avec le worktree quand l'issue passe dans la colonne du rôle `done` (sans issue : PR fusionnée ou fermée). Sans `--auto`, `ExitWorktree` avec `action: "keep"`.
+Puis, avec une issue : le commentaire de suivi une dernière fois (toutes les étapes closes, « Où j'en suis » : terminé, PR prête à fusionner) ; le commentaire de rapport, `gh issue comment N --body-file <fichier>`, corps qui commence par `<!-- deliver:done -->` puis donne le rapport entier ci-dessus (lien de la PR, checks à valider sur GitHub, taille et ce qui a été livré, tests lancés, test E2E, décisions prises pour toi, ce qui n'a pas été vérifié, URLs de test), en Markdown ; une retouche après la PR ajoute un nouveau commentaire de rapport, jamais une modification de l'ancien ; `deliver-status N inReview`. Dans tous les cas, l'environnement du worktree reste démarré pour ces tests, jamais de `deliver-run stop` ici : le ménage de `/deliver:auto` (ou `deliver-clean`) le supprime avec le worktree quand l'issue passe dans la colonne du rôle `done` (sans issue : PR fusionnée ou fermée). Sans `--auto`, `ExitWorktree` avec `action: "keep"`.
