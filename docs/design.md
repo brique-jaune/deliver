@@ -19,7 +19,7 @@ Le plugin est générique : il ne connaît ni l'outillage ni les conventions du 
 - Toucher l'arbre de travail du dépôt principal, que l'utilisateur et ses autres sessions utilisent.
 - Reprendre une issue sortie de « besoin d'un humain » sans relire les commentaires : la livraison repart des réponses, pas de son ancienne idée.
 - Laisser des worktrees orphelins s'accumuler une fois l'issue terminée.
-- Changer un marqueur de commentaire (`<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:done -->`, `<!-- deliver:questions -->`, et `<!-- deliver:prepared sha=… at=… -->` en tête d'un corps d'issue) ou le nom du verrou (`auto-deliver.lock`).
+- Changer un marqueur de commentaire (`<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->`, `<!-- deliver:questions -->`, et `<!-- deliver:prepared sha=… at=… -->` en tête d'un corps d'issue) ou le nom du verrou (`auto-deliver.lock`).
 - Remplacer la liste des options du champ de statut sans leurs identifiants : la mutation `updateProjectV2Field` remplace toute la liste, et une option renvoyée sans son `id` est recréée, ce qui retire leur statut aux cartes.
 
 ## Orchestration
@@ -59,6 +59,12 @@ Lecture du board : `gh api graphql --paginate` sur `repositoryOwner(login:)` (or
 Plafond : `loop.maxParallel` livraisons actives, c'est-à-dire des worktrees `deliver-*` avec une session, qu'elle vienne de la boucle ou d'une livraison manuelle. Le dépôt principal ne compte pas.
 
 Retouches après la PR : tant que la PR est ouverte et qu'aucune session ne tourne sur l'issue, chaque passage lit son état de fusion et ses commentaires (`gh pr list --head <branche>`, `gh issue view N --json comments`). Un conflit avec `main`, ou un commentaire d'un humain (`OWNER`, `MEMBER`, `COLLABORATOR`, sans marqueur `<!-- deliver:… -->`) ou une revue autre qu'une approbation sans texte postés après le dernier rapport `<!-- deliver:done -->`, relance la livraison dans son worktree et passe l'issue en `inProgress`. Le dernier rapport sert de repère : la reprise en poste un nouveau, même quand rien ne change, et relit les commentaires juste avant pour n'en perdre aucun. C'est pourquoi la livraison ne poste que des commentaires marqués et ne répond jamais dans les fils de revue. La CI n'est pas surveillée : une CI cassée se signale en commentaire. Remettre l'issue en `ready` relance aussi une reprise. La reprise lit les commentaires de l'issue, la revue et les commentaires de la PR, corrige et pousse sur la même PR (jamais de push forcé, conflits par fusion de la branche principale), puis remet l'issue en `inReview` avec un nouveau rapport.
+
+## Test E2E
+
+Avant la PR (étape 7 de `/deliver:manual`, après la documentation et avant la vérification finale), la livraison essaie sa fonctionnalité comme un utilisateur, dans l'environnement de son worktree : elle peuple la base de cet environnement avec les données qu'il faut pour atteindre chaque critère (par les moyens du projet que disent les conventions, sinon par son code), essaie chaque acceptance criterion (critères déduits de l'issue si elle n'est pas préparée) par le chemin de l'utilisateur, et constate le résultat. Un écart se corrige (test qui le reproduit, puis code), se rejoue, et les corrections passent par une relecture à contexte neuf ; un écart insoluble est un blocage réel (question, ou « Pause » en `--auto`). Le tableau des essais (AC testé, procédure, résultat, conformité) part dans un nouveau commentaire de l'issue marqué `<!-- deliver:e2e -->`, que la boucle ne compte pas comme une demande de retouche ; chaque passage de l'étape en poste un nouveau. Les données restent dans l'environnement du worktree pour les essais de l'humain.
+
+Placé avant la vérification finale pour que `verify` couvre les corrections qu'il entraîne. Aucune commande de configuration dédiée : les données dépendent du ticket, pas du dépôt, et le moyen de les écrire relève des conventions du dépôt cible ; `commands.e2e` reste la suite automatisée du projet, lancée à la vérification finale.
 
 ## Session bloquée
 
@@ -103,7 +109,7 @@ Pour qu'une issue posée en « prête » se livre sans pause ni question en cour
 
 Une inconnue dont une réponse se défend devient une hypothèse écrite dans le ticket ; une inconnue sans réponse défendable part dans un commentaire `<!-- deliver:questions -->` aux questions lettrées. On relance la commande après les réponses : une empreinte différente signale une modification humaine du corps, qui compte comme une réponse ; les réponses sont les commentaires `OWNER`, `MEMBER` ou `COLLABORATOR`, sans marqueur `<!-- deliver:… -->`, postés après l'heure du marqueur. Même empreinte et aucune réponse : rien n'est réécrit ni reposté. Elle refuse une issue fermée, dont la livraison a commencé (worktree `deliver-<N>`) ou dans la colonne `ready` ou `inProgress` (`deliver-status --get`), que la boucle prendrait pendant la préparation avec l'ancien corps, et refait ce contrôle juste avant d'écrire.
 
-Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché, car passer l'issue en `ready` lancerait la livraison. `/deliver:manual` part du ticket préparé au cadrage, vérifie chaque acceptance criterion à la vérification finale et les reprend dans le « Test plan » de la PR, sans cocher le corps de l'issue.
+Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché, car passer l'issue en `ready` lancerait la livraison. `/deliver:manual` part du ticket préparé au cadrage, essaie chaque acceptance criterion au test E2E et les reprend dans le « Test plan » de la PR, sans cocher le corps de l'issue.
 
 Écartée : une colonne « à préparer » traitée par `deliver-tick`, plus automatique, mais qui touchait la configuration, `/deliver:setup`, la boucle et leurs tests.
 
