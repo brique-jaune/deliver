@@ -661,6 +661,43 @@ named_session() {
     printf '{"pid":1,"id":"%s","cwd":"%s","kind":"%s","name":"%s","sessionId":"%s-full","status":"%s","state":"%s"}' "$1" "$2" "$4" "$3" "$1" "$5" "$6"
 }
 
+pause_loop() {
+    echo "2026-12-05T09:00:00Z" > "$SANDBOX/main/.git/deliver.paused"
+}
+
+test_paused_loop_does_nothing() {
+    local worktree output code=0
+    pause_loop
+    worktree=$(add_worktree deliver-69)
+    issues 68 "69:In progress" "70:Needs human"
+    sessions "$(session a1 "$worktree" background idle "done")"
+    transcript_aged a1 50
+    output=$("$TICK") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_eq "boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume." "$output" "compte rendu"
+    assert_eq "" "$(stub_log)" "aucun appel à gh ni à claude"
+    assert_eq "1" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-69)" "aucun ménage"
+}
+
+test_paused_loop_is_seen_from_a_worktree() {
+    local worktree output
+    pause_loop
+    worktree=$(add_worktree deliver-69)
+    issues 68
+    output=$(cd "$worktree" && unset AUTO_DELIVER_ROOT && "$TICK")
+    assert_contains "$output" "boucle en pause" "pause vue"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
+}
+
+test_paused_dry_run_says_so() {
+    local output
+    pause_loop
+    issues 68
+    output=$("$TICK" --dry-run)
+    assert_contains "$output" "[essai] boucle en pause" "compte rendu"
+    assert_eq "" "$(stub_log)" "aucun appel"
+}
+
 test_session_matched_by_name_in_a_subdirectory_of_the_repo() {
     local output
     mkdir -p "$SANDBOX/main/src"

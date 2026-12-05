@@ -158,6 +158,25 @@ take_lock() {
     export AUTO_DELIVER_LOCK_HELD=1
 }
 
+# The emergency-stop switch of the loop: while this file exists, no pass
+# launches, resumes or stops anything. Next to the lock, in the common git
+# directory, so every worktree of the repository sees the same switch.
+pause_file() {
+    local common
+    common=$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir 9>&-) || return 1
+    echo "$common/deliver.paused"
+}
+
+# Prints one line saying the loop is paused, and since when, or fails when it
+# is not.
+pause_notice() {
+    local file since
+    file=$(pause_file) || return 1
+    [ -e "$file" ] || return 1
+    since=$(head -n 1 "$file" 2> /dev/null || true)
+    echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume."
+}
+
 delivery_worktrees() {
     local root
     root=$(main_root)
