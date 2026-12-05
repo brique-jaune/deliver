@@ -48,9 +48,17 @@ check(.branchPrefixes; texts; "branchPrefixes : tableau de chaînes attendu"),
 check(.language; type == "string"; "language : chaîne attendue")'
 
 DELIVER_LOCAL_VALIDATION="$DELIVER_RULES"'
-(keys[] | select(. != "loop") | "\(.) : seule la clé loop se règle localement"),
+def session_error($key; $value):
+    if $key == "tokenCommand" then
+        if ($value | filled) then empty else "session.tokenCommand : chaîne non vide attendue" end
+    elif $key == "settings" then
+        if ($value | type == "object") then empty else "session.settings : objet attendu" end
+    else "session.\($key) : clé inconnue" end;
+(keys[] | select(. != "loop" and . != "session") | "\(.) : seules les clés loop et session se règlent localement"),
 (select(has("loop")) | .loop
-    | if type == "object" then to_entries[] | loop_error(.key; .value) else "loop : objet attendu" end)'
+    | if type == "object" then to_entries[] | loop_error(.key; .value) else "loop : objet attendu" end),
+(select(has("session")) | .session
+    | if type == "object" then to_entries[] | session_error(.key; .value) else "session : objet attendu" end)'
 
 main_root() {
     if [ -n "${AUTO_DELIVER_ROOT:-}" ]; then
@@ -76,9 +84,10 @@ config_path() {
     echo "$root/.claude/deliver.json"
 }
 
-# Per-user settings, never versioned: only the loop is set there, over the
-# shared file. Always read from the main repository, since a worktree has no
-# copy of an untracked file.
+# Per-user settings, never versioned: the loop, over the shared file, and the
+# delivery sessions (token, Claude Code settings), which only this file sets.
+# Always read from the main repository, since a worktree has no copy of an
+# untracked file.
 local_config_path() {
     if [ -n "${DELIVER_LOCAL_CONFIG:-}" ]; then
         echo "$DELIVER_LOCAL_CONFIG"
@@ -134,9 +143,9 @@ load_config() {
     DELIVER_LOCAL_CONFIG_FILE=""
     if [ -f "$local_file" ]; then
         DELIVER_LOCAL_CONFIG_FILE=$local_file
-        DELIVER_CONFIG_JSON=$(jq -c -s ".[0] * {loop: (.[1].loop // {})} | $DELIVER_DEFAULTS" "$file" "$local_file")
+        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] | del(.session) * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS" "$file" "$local_file")
     else
-        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
+        DELIVER_CONFIG_JSON=$(jq -c "del(.session) | $DELIVER_DEFAULTS" "$file")
     fi
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)
