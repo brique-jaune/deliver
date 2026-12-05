@@ -8,7 +8,7 @@ SCOPE_HINT="réseau, authentification ou scope project manquant : gh auth refres
 
 DELIVER_DEFAULTS='
 .board = ((.board // {}) | if type == "object" then .statusField //= "Status" else . end)
-| .loop = ((.loop // {}) | if type == "object" then (.interval //= "5m" | .maxParallel //= 2 | .stallMinutes //= 45) else . end)
+| .loop = ((.loop // {}) | if type == "object" then .stallMinutes //= 45 else . end)
 | .memory = ((if .memory == null then {} else .memory end) | if type == "object" and .tidyDays == null then .tidyDays = 7 else . end)
 | .commands //= {}
 | .conventions //= []
@@ -19,13 +19,26 @@ DELIVER_DEFAULTS='
 # The validation takes 7.0 or 1e1 for an integer, and jq prints a number as it
 # was written: every integer setting written otherwise is read back as a plain
 # integer, which the shell can compare. One written as plain digits is kept as
-# written, since floor would turn a large one into 1E+16 or round it.
+# written, since floor would turn a large one into 1E+16 or round it. The
+# repository's own cap stays absent when it is not set.
 DELIVER_INTEGERS='
 def plain: if (tostring | test("^[0-9]+$")) then . else floor end;
 .board.number |= plain
-| .loop.maxParallel |= plain
+| (.loop | select(has("maxParallel")) | .maxParallel) |= plain
 | .loop.stallMinutes |= plain
 | .memory.tidyDays |= plain'
+
+# The effective settings, from [shared file, local file]: the pace of the loop
+# and the global cap belong to the machine, never to a repository, so
+# loop.interval is read from neither file and loop.maxParallel only from the
+# local one, as a cap of the repository's own; loop.stallMinutes from either,
+# the local file first; session from the local file only.
+DELIVER_MERGE='
+.[0] as $shared | (.[1] // {}) as $local
+| $shared
+| .loop = (($shared.loop // {}) | with_entries(select(.key == "stallMinutes")))
+    + (($local.loop // {}) | with_entries(select(.key == "stallMinutes" or .key == "maxParallel")))
+| if $local | has("session") then .session = $local.session else . end'
 
 DELIVER_RULES='
 def at(f): try f catch null;
@@ -34,7 +47,6 @@ def name: filled and (contains("\"") | not);
 def positive: type == "number" and . == floor and . >= 1;
 def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
-def loop_keys: ["interval", "maxParallel", "stallMinutes"];
 def loop_error($key; $value):
     if $key == "interval" then
         if ($value | type == "string" and test("^[0-9]+[smhd]$")) then empty else "loop.interval : durée au format de /loop attendue (5m, 1h…)" end
@@ -50,7 +62,7 @@ check(.board.statusField; name; "board.statusField : chaîne non vide sans guill
 (roles[] as $role | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
 ((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
-(loop_keys[] as $key | loop_error($key; at(.loop[$key]))),
+(.loop | if type == "object" then loop_error("stallMinutes"; .stallMinutes) else "loop : objet attendu" end),
 check(.memory; type == "object"; "memory : objet attendu"),
 check(.memory.tidyDays; positive and . <= 3650; "memory.tidyDays : entier de 1 à 3650 attendu"),
 check(.commands; type == "object"; "commands : objet attendu"),
@@ -73,7 +85,7 @@ def session_error($key; $value):
     else "session.\($key) : clé inconnue" end;
 (keys[] | select(. != "loop" and . != "session") | "\(.) : seules les clés loop et session se règlent localement"),
 (select(has("loop")) | .loop
-    | if type == "object" then to_entries[] | loop_error(.key; .value) else "loop : objet attendu" end),
+    | if type == "object" then to_entries[] | select(.key != "interval") | loop_error(.key; .value) else "loop : objet attendu" end),
 (select(has("session")) | .session
     | if type == "object" then to_entries[] | session_error(.key; .value) else "session : objet attendu" end)'
 
@@ -101,8 +113,9 @@ config_path() {
     echo "$root/.claude/deliver.json"
 }
 
-# Per-user settings, never versioned: the loop, over the shared file, and the
-# delivery sessions (token, Claude Code settings), which only this file sets.
+# Per-user settings, never versioned: the loop, over the shared file (with the
+# repository's own cap, which only this file sets), and the delivery sessions
+# (token, Claude Code settings), which only this file sets too.
 # Always read from the main repository, since a worktree has no copy of an
 # untracked file.
 local_config_path() {
@@ -142,6 +155,27 @@ local_config_errors() {
     jq -r --arg file "$file" "$DELIVER_LOCAL_VALIDATION | \"\\(.) (\\(\$file))\"" "$file"
 }
 
+# Prints, on stderr, one warning per loop setting that a repository file still
+# holds but that belongs to the machine: ignored rather than refused, so that a
+# configured repository keeps delivering. Not printed by load_config, which every
+# executable runs at each pass; deliver-config check and show print them.
+config_warnings() {
+    local file="${1:-$(config_path)}" local_file="${2:-$(local_config_path)}" machine key
+    machine=$(machine_config_path)
+    if [ -f "$file" ]; then
+        for key in $(jq -r '.loop | objects | keys_unsorted[] | select(. == "interval" or . == "maxParallel")' "$file" 2>/dev/null); do
+            if [ "$key" = interval ]; then
+                echo "avertissement : loop.interval ignoré ($file) : le rythme de la boucle est celui de la machine. Retire la clé, et règle-le dans $machine par /deliver:setup." >&2
+            else
+                echo "avertissement : loop.maxParallel ignoré ($file) : le plafond global est celui de la machine. Retire la clé, et règle-le dans $machine par /deliver:setup ; un plafond propre au dépôt se règle dans .claude/deliver.local.json." >&2
+            fi
+        done
+    fi
+    if [ -f "$local_file" ] && jq -e '.loop | objects | has("interval")' "$local_file" > /dev/null 2>&1; then
+        echo "avertissement : loop.interval ignoré ($local_file) : le rythme de la boucle est celui de la machine. Retire la clé, et règle-le dans $machine par /deliver:setup." >&2
+    fi
+}
+
 config_get() {
     jq -r "$1" <<< "$DELIVER_CONFIG_JSON"
 }
@@ -158,12 +192,8 @@ load_config() {
     fi
     DELIVER_CONFIG_FILE=$file
     DELIVER_LOCAL_CONFIG_FILE=""
-    if [ -f "$local_file" ]; then
-        DELIVER_LOCAL_CONFIG_FILE=$local_file
-        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file" "$local_file")
-    else
-        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file")
-    fi
+    [ ! -f "$local_file" ] || DELIVER_LOCAL_CONFIG_FILE=$local_file
+    DELIVER_CONFIG_JSON=$(jq -c -s "$DELIVER_MERGE | $DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file" ${DELIVER_LOCAL_CONFIG_FILE:+"$DELIVER_LOCAL_CONFIG_FILE"})
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)
     STATUS_FIELD=$(config_get .board.statusField)
@@ -331,9 +361,9 @@ pause_notice() {
     since=$(pause_since "$file")
     pending=$(pause_pending "$file" | awk '{ print "#" $1 }' | tr '\n' ' ')
     if [ -n "$pending" ]; then
-        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Des issues coupées par l'arrêt d'urgence attendent d'être rendues à l'humain (${pending% }) : relance deliver-stop, qui les rend, avant de reprendre par /deliver:auto resume."
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Des issues coupées par l'arrêt d'urgence attendent d'être rendues à l'humain (${pending% }) : relance deliver-stop, qui les rend, avant de reprendre par deliver-stop --resume."
     else
-        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $file."
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : deliver-stop --resume dans $(dirname "$(dirname "$file")"), ou rm $file."
     fi
 }
 
@@ -386,9 +416,34 @@ sessions_json() {
     printf '%s\n' ${matched[@]+"${matched[@]}"} | jq -c -s .
 }
 
+# The name of a new delivery session: `deliver <repo>#N`, the repository
+# without its owner ($1), so that the sessions of several repositories on one
+# machine tell apart in `claude agents` and Remote Control.
+session_name() {
+    echo "deliver ${1#*/}#$2"
+}
+
+# The number in a session name, `deliver <repo>#N` for this repository ($2,
+# with or without owner) or the former `deliver #N`; nothing otherwise.
+issue_of_name() {
+    local name="$1" repo="${2#*/}" number=""
+    case "$name" in
+        "deliver #"*) number=${name#deliver #} ;;
+        *)
+            if [ -n "$repo" ]; then
+                case "$name" in
+                    "deliver $repo#"*) number=${name#"deliver $repo#"} ;;
+                esac
+            fi
+            ;;
+    esac
+    echo "$number"
+}
+
 # The issue a session delivers: the number of the worktree `deliver-<N>` its
 # directory is in ($2 is the path of these worktrees up to `deliver-`), else the
-# one of its name `deliver #N`; nothing for a session that delivers nothing.
+# one of its name (see issue_of_name, $3 the repository); nothing for a session
+# that delivers nothing.
 issue_of_session() {
     local cwd name number="" prefix="$2"
     cwd=$(jq -r .cwd <<< "$1")
@@ -399,20 +454,21 @@ issue_of_session() {
             number=${number%%/*}
             ;;
     esac
-    if [ -z "$number" ]; then
-        case "$name" in
-            "deliver #"*) number=${name#deliver #} ;;
-        esac
-    fi
+    [ -n "$number" ] || number=$(issue_of_name "$name" "${3:-}")
     echo "$number"
 }
 
+# The session of a delivery: in its worktree, or named after its issue ($3,
+# with the repository in $4: either name, see issue_of_name).
 session_for() {
     local sessions="$1"
     local worktree="$2"
-    local name="${3:-}"
-    jq -c --arg worktree "$worktree" --arg name "$name" \
-        '[.[] | select(.cwd == $worktree or (.cwd | startswith($worktree + "/")) or ($name != "" and .name == $name))] | first // empty' \
+    local number="${3:-}"
+    local repo="${4:-}"
+    local new=""
+    [ -n "$number" ] && [ -n "$repo" ] && new=$(session_name "$repo" "$number")
+    jq -c --arg worktree "$worktree" --arg old "${number:+deliver #$number}" --arg new "$new" \
+        '[.[] | select(.cwd == $worktree or (.cwd | startswith($worktree + "/")) or ($old != "" and .name == $old) or ($new != "" and .name == $new))] | first // empty' \
         <<< "$sessions"
 }
 
@@ -528,3 +584,6 @@ review_activity() {
     jq -n -r --argjson pr "$(jq -c '.[0]' <<< "$prs")" --argjson issue "$issue" \
         "{pr: \$pr, issue: \$issue} | $REVIEW_ACTIVITY_FILTER"
 }
+
+# shellcheck source=lib/machine.sh
+source "$DELIVER_LIB_DIR/machine.sh"

@@ -4,14 +4,18 @@ set -euo pipefail
 # shellcheck source=lib/deliver.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
-# One line per effective value, with where it comes from: the environment
-# variable read by deliver-tick, the local settings, the shared file, or the
-# default.
-SHOW_FILTER='
+MACHINE_SETUP_HINT="Lance /deliver:setup pour configurer la machine."
+
+SHOW_DEFS='
 def leaves: if type == "object" and length > 0
     then to_entries[] as $entry | $entry.value | leaves | .path = [$entry.key] + .path
     else {path: [], value: .} end;
-def found($path): (try getpath($path) catch null) != null;
+def found($path): (try getpath($path) catch null) != null;'
+
+# One line per effective value of the repository, with where it comes from: the
+# environment variable read by deliver-tick, the local settings, the shared
+# file, or the default.
+SHOW_FILTER="$SHOW_DEFS"'
 $effective | leaves
 | .path as $path | ($path | join(".")) as $key
 | if $env[$key] then .value = $env[$key].value | .origin = $env[$key].name
@@ -20,22 +24,58 @@ $effective | leaves
   else .origin = "défaut" end
 | "\($key) = \(.value | tojson) (\(.origin))"'
 
+# The same for the machine settings, in a fixed order: the environment
+# variable, the machine file, or the default.
+SHOW_MACHINE_FILTER="$SHOW_DEFS"'
+$effective | leaves
+| .path as $path | ($path | join(".")) as $key
+| if $env[$key] then .value = $env[$key].value | .origin = $env[$key].name
+  elif ($file | found($path)) then .origin = "machine"
+  else .origin = "défaut" end
+| "machine \($key) = \(.value | tojson) (\(.origin))"'
+
+# Adds to a JSON object of overrides the environment variable that imposes a
+# setting: env_entry <object> <key> <variable> <value>.
+env_entry() {
+    jq -c --arg key "$2" --arg name "$3" --arg value "$4" '. + {($key): {name: $name, value: ($value | tonumber? // $value)}}' <<< "$1"
+}
+
+# Validates the machine settings, printing the errors and the hint on failure.
+check_machine() {
+    local errors
+    errors=$(machine_config_errors)
+    [ -n "$errors" ] || return 0
+    printf '%s\n' "$errors" >&2
+    echo "$MACHINE_SETUP_HINT" >&2
+    return 1
+}
+
 show() {
-    local local_file env='{}'
+    local local_file machine_file env='{}' machine_env='{}'
     local_file=$(local_config_path)
+    machine_file=$(machine_config_path)
     echo "configuration : $DELIVER_CONFIG_FILE"
     if [ -n "$DELIVER_LOCAL_CONFIG_FILE" ]; then
         echo "réglages locaux : $DELIVER_LOCAL_CONFIG_FILE"
     else
         echo "réglages locaux : aucun ($local_file absent)"
     fi
+    if [ -f "$machine_file" ]; then
+        echo "configuration de la machine : $machine_file"
+    else
+        echo "configuration de la machine : aucune ($machine_file absent)"
+    fi
     echo
     if [ -n "${AUTO_DELIVER_MAX:-}" ]; then
-        env=$(jq -c --arg value "$AUTO_DELIVER_MAX" '. + {"loop.maxParallel": {name: "AUTO_DELIVER_MAX", value: ($value | tonumber? // $value)}}' <<< "$env")
+        machine_env=$(env_entry "$machine_env" loop.maxParallel AUTO_DELIVER_MAX "$AUTO_DELIVER_MAX")
     fi
     if [ -n "${AUTO_DELIVER_STALL_MINUTES:-}" ]; then
-        env=$(jq -c --arg value "$AUTO_DELIVER_STALL_MINUTES" '. + {"loop.stallMinutes": {name: "AUTO_DELIVER_STALL_MINUTES", value: ($value | tonumber? // $value)}}' <<< "$env")
+        env=$(env_entry "$env" loop.stallMinutes AUTO_DELIVER_STALL_MINUTES "$AUTO_DELIVER_STALL_MINUTES")
     fi
+    jq -n -r --argjson effective "$MACHINE_CONFIG_JSON" \
+        --slurpfile file <(if [ -f "$machine_file" ]; then cat "$machine_file"; else echo '{}'; fi) \
+        --argjson env "$machine_env" \
+        "\$file[0] as \$file | (\$effective | {loop: {interval: null, maxParallel: null}} * .) as \$effective | $SHOW_MACHINE_FILTER"
     jq -n -r --argjson effective "$DELIVER_CONFIG_JSON" \
         --slurpfile shared "$DELIVER_CONFIG_FILE" \
         --slurpfile local <(if [ -n "$DELIVER_LOCAL_CONFIG_FILE" ]; then cat "$DELIVER_LOCAL_CONFIG_FILE"; else echo '{}'; fi) \
@@ -44,16 +84,21 @@ show() {
 }
 
 usage() {
-    echo "usage : deliver-config check | get <filtre jq> | show | path [--local]" >&2
+    echo "usage : deliver-config check | get <filtre jq> | show | machine [<filtre jq>] | path [--local | --machine]" >&2
     exit 1
 }
 
 case "${1:-}" in
     check)
         [ "$#" -eq 1 ] || usage
-        load_config || exit 1
+        status=0
+        load_config || status=1
+        check_machine || status=1
+        [ "$status" -eq 0 ] || exit 1
+        config_warnings "$DELIVER_CONFIG_FILE"
         echo "configuration valide : $DELIVER_CONFIG_FILE"
         [ -z "$DELIVER_LOCAL_CONFIG_FILE" ] || echo "réglages locaux : $DELIVER_LOCAL_CONFIG_FILE"
+        [ ! -f "$(machine_config_path)" ] || echo "configuration de la machine : $(machine_config_path)"
         ;;
     get)
         [ "$#" -eq 2 ] || usage
@@ -63,12 +108,22 @@ case "${1:-}" in
     show)
         [ "$#" -eq 1 ] || usage
         load_config || exit 1
+        check_machine || exit 1
+        load_machine_config
+        config_warnings "$DELIVER_CONFIG_FILE"
         show
+        ;;
+    machine)
+        [ "$#" -le 2 ] || usage
+        check_machine || exit 1
+        load_machine_config
+        machine_get "${2:-.}"
         ;;
     path)
         case "$#:${2:-}" in
             1:) config_path ;;
             2:--local) local_config_path ;;
+            2:--machine) machine_config_path ;;
             *) usage ;;
         esac
         ;;

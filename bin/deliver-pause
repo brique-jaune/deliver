@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# The pause of the whole machine: while its file exists, no pass of the worker
+# launches, resumes or stops anything, in any repository. Needs neither a
+# configuration nor a repository.
+
+usage() {
+    echo "usage : deliver-pause on | off | status" >&2
+    exit 1
+}
+
+[ "$#" -eq 1 ] || usage
+file=$(global_pause_file)
+
+case "$1" in
+    on)
+        if [ -e "$file" ]; then
+            since=$(pause_since "$file")
+            echo "machine déjà en pause${since:+ depuis $since} ($file)."
+            exit 0
+        fi
+        if ! mkdir -p "$(dirname "$file")"; then
+            echo "pause de la machine non posée : dossier $(dirname "$file") non créé." >&2
+            exit 1
+        fi
+        # noclobber: of two pauses put at once, the first keeps its time.
+        if ( set -C; date -u +%Y-%m-%dT%H:%M:%SZ > "$file" ) 2> /dev/null; then
+            echo "machine en pause ($file) : plus aucun passage ne lance, ne reprend ni n'arrête de session, dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper, /deliver:auto stop dans leur dépôt. Pour reprendre : /deliver:auto resume."
+        elif [ -e "$file" ]; then
+            since=$(pause_since "$file")
+            echo "machine déjà en pause${since:+ depuis $since} ($file)."
+        else
+            echo "pause de la machine non posée : $file non écrit." >&2
+            exit 1
+        fi
+        ;;
+    off)
+        if [ ! -e "$file" ]; then
+            echo "aucune pause de la machine à retirer ($file)."
+            exit 0
+        fi
+        if ! rm -f -- "$file"; then
+            echo "pause de la machine non retirée : $file non supprimé." >&2
+            exit 1
+        fi
+        echo "pause de la machine retirée ($file) : le prochain passage reprend le tri dans chaque dépôt suivi, sauf ceux en pause par un arrêt d'urgence (deliver-stop --check dans le dépôt)."
+        ;;
+    status)
+        if notice=$(global_pause_notice); then
+            echo "$notice"
+            exit 1
+        fi
+        exit 0
+        ;;
+    *) usage ;;
+esac

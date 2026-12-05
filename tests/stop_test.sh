@@ -70,7 +70,8 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
     assert_contains "$(stub_log)" "La livraison a été coupée par un arrêt d'urgence (\`deliver-stop\`) : sa session est arrêtée" "texte d'une session arrêtée"
     assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur 69"
     assert_not_contains "$(stub_log)" "gh issue comment 73" "aucun commentaire sur 73"
-    assert_contains "$(stub_log)" "/deliver:auto resume" "consigne de reprise"
+    assert_contains "$(stub_log)" "retire la pause du dépôt (\`deliver-stop --resume\`)" "consigne de reprise"
+    assert_not_contains "$(stub_log)" "/deliver:auto resume" "pas la levée de la machine"
     assert_contains "$(stub_log)" "remets le ticket en « Ready »" "colonne de relance"
     assert_contains "$output" "pause posée ($(pause_path))" "pause annoncée"
     assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "68"
@@ -79,6 +80,62 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
     assert_contains "$output" "#73 : session a8 arrêtée, issue laissée en « In review »" "73"
     assert_contains "$output" "#74 : session a9 arrêtée, issue laissée en « Needs human », commentaire posté" "74"
     assert_contains "$output" "#72 : session interactive a7 laissée ouverte" "session interactive"
+}
+
+test_sessions_named_after_the_repository_are_stopped() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    mkdir -p "$SANDBOX/main/src"
+    issues "68:In progress" "70:Ready" "71:Ready" "72:Ready"
+    sessions "$(session a1 "$worktree" "deliver widgets#68" background busy working)" \
+        "$(session a2 "$SANDBOX/main/src" "deliver widgets#70" background busy working)" \
+        "$(session a3 "$SANDBOX/main" "deliver other#71" background busy working)" \
+        "$(session a4 "$SANDBOX/main" "deliver widgets2#72" background busy working)" \
+        "$(session a5 "$SANDBOX/other" "deliver widgets#71" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a1" "session du worktree arrêtée"
+    assert_contains "$(stub_log)" "claude stop a2" "session nommée d'après le dépôt arrêtée"
+    assert_not_contains "$(stub_log)" "claude stop a3" "session nommée d'après un autre dépôt gardée"
+    assert_not_contains "$(stub_log)" "claude stop a4" "nom de dépôt qui commence pareil gardé"
+    assert_not_contains "$(stub_log)" "claude stop a5" "session hors du dépôt gardée"
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "68"
+    assert_contains "$output" "#70 : session a2 arrêtée, issue en « Needs human »" "70"
+    assert_contains "$(stub_log)" "gh issue comment 70 --body <!-- deliver:stopped -->" "commentaire sur 70"
+    assert_not_contains "$(stub_log)" "gh issue comment 71" "71 laissée"
+    assert_not_contains "$(stub_log)" "gh issue comment 72" "72 laissée"
+    assert_not_contains "$output" "#71" "71 absente du compte rendu"
+    assert_not_contains "$output" "nom du dépôt illisible" "nom lu"
+}
+
+test_repository_name_is_read_from_the_registry() {
+    local root output code=0
+    root=$(git -C "$SANDBOX/main" rev-parse --show-toplevel)
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\tacme/widgets\n' "$root" > "$XDG_CONFIG_HOME/deliver/repos"
+    mkdir -p "$SANDBOX/main/src"
+    issues "70:Ready"
+    sessions "$(session a2 "$SANDBOX/main/src" "deliver widgets#70" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a2" "session nommée d'après le dépôt arrêtée"
+    assert_eq "$(grep -c "^gh api graphql" "$STUB_LOG")" "$(grep -c "^gh repo view" "$STUB_LOG")" "nom du dépôt lu dans le registre, GitHub lu seulement pour le projet"
+}
+
+test_unreadable_repository_name_still_stops_the_former_names() {
+    local output code=0
+    mkdir -p "$SANDBOX/main/src"
+    issues "70:Ready" "71:Ready"
+    stub_exit gh.repo-view 1
+    sessions "$(session a1 "$SANDBOX/main" "deliver #70" background busy working)" \
+        "$(session a2 "$SANDBOX/main/src" "deliver widgets#71" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a1" "ancien nom toujours reconnu"
+    assert_not_contains "$(stub_log)" "claude stop a2" "nouveau nom inconnu sans le nom du dépôt"
+    assert_contains "$output" "nom du dépôt illisible" "nom illisible annoncé"
+    assert_contains "$output" "Arrêt incomplet" "arrêt incomplet"
+    [ -f "$(pause_path)" ] || fail "fichier de pause absent"
 }
 
 test_sessions_launched_while_waiting_are_stopped_too() {
@@ -180,7 +237,7 @@ test_stop_lists_what_stays_in_place() {
     assert_contains "$output" "en place : deliver-69, branche worktree-deliver-69" "worktree sans PR"
     assert_not_contains "$output" "deliver-69, branche worktree-deliver-69, PR" "pas de PR inventée"
     assert_contains "$output" "Rien n'a été supprimé ni poussé." "rien supprimé"
-    assert_contains "$output" "Pour reprendre : /deliver:auto resume" "reprise"
+    assert_contains "$output" "Pour reprendre : deliver-stop --resume dans ce dépôt (ou rm" "reprise"
     assert_eq "2" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-)" "worktrees gardés"
     git -C "$SANDBOX/main" rev-parse -q --verify feat/widget > /dev/null || fail "branche supprimée"
     assert_not_contains "$(stub_log)" "gh pr close" "aucune PR fermée"
@@ -518,7 +575,7 @@ test_pending_entries_wait_while_the_lock_is_held() {
     assert_not_contains "$(stub_log)" "gh issue comment 68" "rien rendu"
     assert_contains "$(cat "$(pause_path)")" "cut 68 1" "entrée gardée"
     assert_contains "$output" "pas encore rendues à l'humain : #68" "liste finale"
-    assert_not_contains "$output" "Pour reprendre : /deliver:auto resume (ou rm" "pas de reprise proposée"
+    assert_not_contains "$output" "Pour reprendre : deliver-stop --resume dans ce dépôt (ou rm" "pas de reprise proposée"
 }
 
 test_pause_put_by_touch_keeps_the_pending_issues() {
@@ -767,8 +824,9 @@ test_tick_after_stop_does_nothing() {
     "$STOP" > /dev/null
     : > "$STUB_LOG"
     output=$("$BIN_DIR/deliver-tick")
-    assert_contains "$output" "boucle en pause" "passage inerte"
-    assert_eq "" "$(stub_log)" "aucun appel"
+    assert_contains "$output" "acme/widgets : boucle en pause" "passage inerte"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
 
 test_check_passes_without_pause() {
@@ -785,7 +843,8 @@ test_check_fails_during_pause() {
     output=$("$STOP" --check 2>&1) || code=$?
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z" "message"
-    assert_contains "$output" "/deliver:auto resume" "consigne"
+    assert_contains "$output" "Pour reprendre : deliver-stop --resume dans $SANDBOX/main, ou rm" "consigne"
+    assert_not_contains "$output" "/deliver:auto resume" "pas la levée de la machine"
     assert_contains "$output" "rm $(pause_path)" "autre consigne"
 }
 
