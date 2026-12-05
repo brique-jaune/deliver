@@ -327,7 +327,7 @@ test_failed_second_board_read_hands_back_nothing() {
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "seconde lecture du projet 7 de acme en échec" "compte rendu"
     assert_contains "$output" "#68 : sans session vue, laissée en « In progress »" "livraison sans session nommée"
-    assert_contains "$output" "Arrêt incomplet : relance deliver-stop" "consigne"
+    assert_contains "$output" "Arrêt incomplet : règle la cause signalée plus haut puis relance deliver-stop" "consigne"
     assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
     assert_not_contains "$(stub_log)" "gh project item-edit" "aucune colonne changée"
 }
@@ -346,9 +346,106 @@ test_session_launched_while_columns_are_unsure_is_stopped_only() {
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "première lecture sûre"
     assert_contains "$(stub_log)" "claude stop b2" "session lancée pendant l'attente arrêtée"
-    assert_contains "$output" "#69 : session b2 arrêtée, colonne plus sûre : issue non rendue, relance deliver-stop" "compte rendu"
+    assert_contains "$output" "#69 : session b2 arrêtée, colonne incertaine : issue à rendre par le prochain deliver-stop" "compte rendu"
     assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur une colonne périmée"
     assert_not_contains "$(stub_log)" "claude stop c3" "session en pause gardée d'après la première lecture"
+}
+
+test_issues_cut_on_an_unreadable_board_are_handed_back_by_the_next_stop() {
+    local a b c d output code=0
+    a=$(add_worktree deliver-68)
+    b=$(add_worktree deliver-69)
+    c=$(add_worktree deliver-70)
+    d=$(add_worktree deliver-71)
+    stub_repo
+    stub_exit gh.api-graphql 1
+    stub_output gh.pr-list '[]'
+    sessions "$(session a1 "$a" "deliver #68" background busy working)" \
+        "$(session a2 "$b" "deliver #69" background idle blocked)" \
+        "$(session a3 "$c" "deliver #70" background busy working)" \
+        "$(session a4 "$d" "deliver #71" background idle "done")"
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "premier arrêt incomplet"
+    assert_contains "$output" "#68 : session a1 arrêtée, colonne non lue : issue à rendre par le prochain deliver-stop" "68 en attente"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire au premier arrêt"
+    rm -f "$STUB_DIR/gh.api-graphql.exit"
+    issues "68:In progress" "69:Ready" "70:In review" "71:In review"
+    sessions
+    : > "$STUB_LOG"
+    code=0
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "second arrêt complet"
+    assert_contains "$output" "#68 : session coupée par un arrêt précédent, issue en « Needs human »" "68 rendue"
+    assert_contains "$output" "#69 : session coupée par un arrêt précédent, issue en « Needs human »" "69 rendue"
+    assert_contains "$output" "#70 : session coupée par un arrêt précédent, issue laissée en « In review », commentaire posté" "70 commentée"
+    assert_contains "$output" "#71 : session coupée par un arrêt précédent, issue laissée en « In review »" "71 finie, sans commentaire"
+    assert_not_contains "$(stub_log)" "gh issue comment 71" "aucun commentaire sur 71"
+    assert_contains "$(stub_log)" "La livraison a été coupée par un arrêt d'urgence" "texte d'une issue coupée"
+    assert_not_contains "$(stub_log)" "mise en attente" "pas vue comme une livraison sans session"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "plus rien en attente"
+}
+
+test_resume_is_refused_while_cut_issues_are_pending() {
+    local output code=0
+    printf '2026-12-05T09:00:00Z\ncut 68 1\ncut 69 0\n' > "$(pause_path)"
+    output=$("$STOP" --resume 2>&1) || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    [ -e "$(pause_path)" ] || fail "pause retirée malgré les issues en attente"
+    assert_contains "$output" "(#68 #69)" "issues nommées"
+    assert_contains "$output" "Relance deliver-stop" "consigne"
+}
+
+test_check_still_reads_the_pause_time_with_pending_issues() {
+    local output
+    printf '2026-12-05T09:00:00Z\ncut 68 1\n' > "$(pause_path)"
+    output=$("$STOP" --check 2>&1) || true
+    assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z (" "heure de la pose"
+}
+
+test_session_launched_while_the_lock_is_held_is_stopped_only() {
+    local first second output code=0
+    first=$(add_worktree deliver-68)
+    second=$(add_worktree deliver-69)
+    issues "68:In progress" "69:Ready"
+    stub_output claude.agents.1 "[$(session a1 "$first" "deliver #68" background busy working)]"
+    stub_output claude.agents.2 "[$(session a1 "$first" "deliver #68" background busy working),$(session b2 "$second" "deliver #69" background busy working)]"
+    exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
+    flock -n 8
+    output=$(AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&-) || code=$?
+    exec 8>&-
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop b2" "session lancée pendant l'attente arrêtée"
+    assert_contains "$output" "#69 : session b2 arrêtée, colonne incertaine : issue à rendre par le prochain deliver-stop" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire"
+    assert_contains "$(cat "$(pause_path)")" "cut 69 1" "issue notée"
+}
+
+test_issue_already_handed_back_is_not_said_unsure() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In progress")")"
+    stub_exit gh.api-graphql.2 1
+    stub_output gh.pr-list '[]'
+    stub_output claude.agents.1 "[$(session a1 "$worktree" "deliver #68" background busy working)]"
+    stub_output claude.agents.2 "[$(session b2 "$worktree" "deliver #68" background busy working)]"
+    output=$("$STOP") || true
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "rendue"
+    assert_contains "$output" "#68 : session b2 arrêtée" "seconde session"
+    assert_not_contains "$output" "incertaine" "déjà rendue"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "rien en attente"
+}
+
+test_failed_stop_is_tried_again_by_the_second_sweep() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
+    stub_exit claude.stop-a1.1 1
+    stub_exit claude.stop-a1.2 0
+    output=$("$STOP") || true
+    assert_eq "2" "$(grep -c "^claude stop a1" "$STUB_LOG")" "arrêt réessayé"
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "rendue au second balayage"
 }
 
 test_unreadable_board_says_no_comment_is_posted() {
