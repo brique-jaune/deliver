@@ -123,7 +123,7 @@ test_system_timer_is_left_to_the_human() {
     done
     for command in "deliver-timer check" "deliver-timer status" "git add bin/deliver-timer" "shellcheck bin/deliver-timer" \
         "systemctl --user status deliver-tick.timer" "systemctl --user list-timers deliver-tick.timer" "journalctl --user -u deliver-tick.service" \
-        "crontab -l" "crontab -l | grep deliver" "grep -n crontab README.md" "git add lib/tick-run.sh" "systemctl --user restart docker"; do
+        "crontab -l" "crontab -l | grep deliver" "grep -n crontab README.md" "git add lib/tick-run.sh" "systemctl --user restart pipewire"; do
         assert_allowed "$worktree" "$command"
     done
 }
