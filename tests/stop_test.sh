@@ -66,6 +66,7 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
     assert_contains "$(stub_log)" "gh issue comment 68 --body <!-- deliver:stopped -->" "commentaire sur 68"
     assert_contains "$(stub_log)" "gh issue comment 70 --body <!-- deliver:stopped -->" "commentaire sur 70"
     assert_contains "$(stub_log)" "gh issue comment 74 --body <!-- deliver:stopped -->" "commentaire sur 74, coupée en plein travail"
+    assert_contains "$(stub_log)" "La livraison a été coupée par un arrêt d'urgence (\`deliver-stop\`) : sa session est arrêtée" "texte d'une session arrêtée"
     assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur 69"
     assert_not_contains "$(stub_log)" "gh issue comment 73" "aucun commentaire sur 73"
     assert_contains "$(stub_log)" "/deliver:auto resume" "consigne de reprise"
@@ -103,7 +104,8 @@ test_delivery_without_session_is_handed_back() {
     assert_not_contains "$(stub_log)" "gh issue view 69" "69 : le travail d'un humain"
     assert_not_contains "$(stub_log)" "gh issue view 70" "70 : rien de lancé"
     assert_contains "$output" "#68 : sans session, issue en « Needs human »" "compte rendu"
-    assert_contains "$(stub_log)" "elle n'avait plus de session" "commentaire fidèle"
+    assert_contains "$(stub_log)" "La livraison a été mise en attente par un arrêt d'urgence (\`deliver-stop\`) : elle n'avait plus de session" "commentaire fidèle"
+    assert_not_contains "$(stub_log)" "coupée par" "rien de coupé"
     assert_not_contains "$(stub_log)" "sa session est arrêtée" "aucune session arrêtée annoncée"
 }
 
@@ -260,6 +262,42 @@ test_stop_waits_for_a_running_pass() {
     assert_contains "$output" "un passage de la boucle tient encore le verrou après 1 s" "verrou signalé"
     assert_contains "$output" "relance deliver-stop" "consigne"
     assert_contains "$(stub_log)" "claude stop a1" "arrêt quand même"
+}
+
+test_unfinished_sweep_hands_back_no_delivery_without_session() {
+    local output code=0
+    add_worktree deliver-68 > /dev/null
+    issues "68:In progress"
+    sessions
+    exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
+    flock -n 8
+    output=$(AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&-) || code=$?
+    exec 8>&-
+    assert_eq "1" "$code" "code de sortie"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "colonne gardée"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+    assert_contains "$output" "livraisons sans session non rendues" "compte rendu"
+}
+
+test_failed_second_read_hands_back_no_delivery_without_session() {
+    local output code=0
+    add_worktree deliver-68 > /dev/null
+    issues "68:In progress"
+    stub_output claude.agents.1 "[]"
+    stub_exit claude.agents.2 1
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+    assert_contains "$output" "livraisons sans session non rendues" "compte rendu"
+}
+
+test_busy_session_of_an_issue_off_the_board() {
+    local worktree output
+    worktree=$(add_worktree deliver-80)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" "deliver #80" background busy working)"
+    output=$("$STOP")
+    assert_contains "$output" "#80 : session a1 arrêtée, issue laissée en « hors du projet », commentaire posté" "compte rendu"
 }
 
 test_stop_does_not_hand_down_the_lock() {

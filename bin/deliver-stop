@@ -69,11 +69,11 @@ status_of() {
     jq -r --argjson number "$((10#$1))" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
 }
 
-# $1: what happened to the session of the delivery.
+# $1: what the stop did to the delivery; $2: what happened to its session.
 comment_body() {
     cat <<EOF
 <!-- deliver:stopped -->
-La livraison a été coupée par un arrêt d'urgence (\`deliver-stop\`) : $1. Le worktree, la branche et la PR éventuelle restent en place : rien n'a été supprimé ni poussé.
+La livraison a été $1 par un arrêt d'urgence (\`deliver-stop\`) : $2. Le worktree, la branche et la PR éventuelle restent en place : rien n'a été supprimé ni poussé.
 
 Pour la relancer : retire la pause (\`/deliver:auto resume\`), puis remets le ticket en « $STATUS_READY » dans le projet. La livraison reprendra dans son worktree, depuis ses commits et les commentaires de l'issue.
 EOF
@@ -85,12 +85,17 @@ handled=" "
 count=0
 
 stopped_session="sa session est arrêtée, peut-être au milieu d'une étape"
+no_session="elle n'avait plus de session, et la levée de la pause l'aurait relancée seule"
 
 # Hands an issue back to a human: column needsHuman when it was being worked
 # on (move=1), and in any case the comment that says how to start again ($4:
-# what happened to its session).
+# the delivery had no session left).
 hand_back() {
-    local number="$1" line="$2" move="$3" what="${4:-$stopped_session}"
+    local number="$1" line="$2" move="$3" done="coupée" what="$stopped_session"
+    if [ "${4:-0}" -eq 1 ]; then
+        done="mise en attente"
+        what=$no_session
+    fi
     handled="$handled$number "
     if [ "$move" -eq 1 ] && ! set_status "$number" "$STATUS_NEEDS_HUMAN" < /dev/null 9>&-; then
         echo "$line, passage en « $STATUS_NEEDS_HUMAN » en échec ($SCOPE_HINT)"
@@ -98,8 +103,8 @@ hand_back() {
         return
     fi
     [ "$move" -eq 1 ] && line="$line, issue en « $STATUS_NEEDS_HUMAN »"
-    [ "$move" -eq 1 ] || line="$line, issue laissée en « $(status_of "$number") »"
-    if ! gh issue comment "$number" --body "$(comment_body "$what")" < /dev/null > /dev/null 9>&-; then
+    [ "$move" -eq 1 ] || line="$line, issue laissée en « $(status=$(status_of "$number"); echo "${status:-hors du projet}") »"
+    if ! gh issue comment "$number" --body "$(comment_body "$done" "$what")" < /dev/null > /dev/null 9>&-; then
         echo "$line, commentaire en échec"
         failed=1
         return
@@ -182,25 +187,31 @@ sweep "$sessions"
 # 3. A pass that started before the pause may still launch a session: wait for
 # it to end, then stop what it launched.
 wait=${AUTO_DELIVER_STOP_WAIT:-60}
+complete=1
 if ! wait_lock "$wait"; then
     echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
     failed=1
+    complete=0
 fi
 if sessions=$(sessions_json); then
     sweep "$sessions"
 else
     echo "seconde lecture des sessions en échec : une session lancée par un passage en cours a pu échapper à l'arrêt. Relance deliver-stop."
     failed=1
+    complete=0
 fi
 [ "$count" -gt 0 ] || echo "aucune session de livraison à arrêter."
 
 # 4. A delivery left without any session (dead session) would be relaunched by
-# the first pass after the pause is lifted: hand it back as well.
-if [ -n "$issues" ]; then
+# the first pass after the pause is lifted: hand it back as well. Only when the
+# sessions are known for sure: a pass still running may have relaunched it.
+if [ -n "$issues" ] && [ "$complete" -eq 0 ]; then
+    echo "livraisons sans session non rendues à l'humain, faute d'une liste sûre des sessions : relance deliver-stop."
+elif [ -n "$issues" ]; then
     for number in $(jq -r --arg progress "$STATUS_IN_PROGRESS" '[.[] | select(.status == $progress) | .number] | unique | .[]' <<< "$issues"); do
         [[ "$owned" == *" $number "* ]] && continue
         [ -d "${worktrees_prefix}$number" ] || continue
-        hand_back "$number" "#$number : sans session" 1 "elle n'avait plus de session, et la levée de la pause l'aurait relancée seule"
+        hand_back "$number" "#$number : sans session" 1 1
     done
 fi
 
