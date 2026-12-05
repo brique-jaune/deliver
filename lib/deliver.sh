@@ -158,6 +158,39 @@ take_lock() {
     export AUTO_DELIVER_LOCK_HELD=1
 }
 
+# A path escaped as `systemd-escape --path` does, to name a unit instance whose
+# `%f` gives the path back: slashes become dashes, every byte outside
+# [A-Za-z0-9:_.] (and a leading dot) becomes \xNN.
+escape_path() {
+    local LC_ALL=C
+    local path=$1 out="" char i
+    while [[ "$path" == *//* ]]; do
+        path=${path//\/\//\/}
+    done
+    path=${path#/}
+    path=${path%/}
+    if [ -z "$path" ]; then
+        echo "-"
+        return
+    fi
+    for ((i = 0; i < ${#path}; i++)); do
+        char=${path:i:1}
+        case "$char" in
+            /) out+="-" ;;
+            [A-Za-z0-9:_]) out+=$char ;;
+            .)
+                if [ "$i" -eq 0 ]; then
+                    out+='\x2e'
+                else
+                    out+=.
+                fi
+                ;;
+            *) out+=$(printf '\\x%02x' "'$char") ;;
+        esac
+    done
+    echo "$out"
+}
+
 delivery_worktrees() {
     local root
     root=$(main_root)
