@@ -190,16 +190,18 @@ pause_since() {
 }
 
 # The issues an emergency stop could not hand back to a human yet, kept in the
-# pause file after its time line: "cut <N> <busy>" (its session was stopped,
-# busy: 1 when it was working) or "lone <N>" (a delivery seen without session).
-# Prints one line per issue, "<N> <cut|lone> <busy>", nothing without a file.
+# pause file after its time line: "cut <N> <due>" (its session was stopped)
+# or "lone <N> <due>" (a delivery seen without session); due: 1 when the
+# comment is owed whatever the column (its session was working, or the column
+# was changed but the comment refused). Prints one line per issue,
+# "<N> <cut|lone> <due>", nothing without a file.
 pause_pending() {
     local file="$1"
     [ -e "$file" ] || return 0
     awk '($1 == "cut" || $1 == "lone") && $2 ~ /^[0-9]+$/ {
         n = $2 + 0
         if (!(n in kind) || $1 == "cut") kind[n] = $1
-        if ($1 == "cut" && $3 == 1) busy[n] = 1
+        if ($3 == 1) busy[n] = 1
     }
     END { for (n in kind) print n, kind[n], (n in busy) ? 1 : 0 }' "$file" 2> /dev/null | sort -n || true
 }

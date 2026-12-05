@@ -25,12 +25,17 @@ case "${1:-}" in
             echo "aucune pause à retirer ($file)."
             exit 0
         fi
+        # Under the lock the stops write with: a stop rewriting the file is
+        # never read half way.
+        exec 7>> "$file"
+        flock 7
         cut=$(pause_pending "$file" | awk '{ print "#" $1 }' | tr '\n' ' ')
         if [ -n "$cut" ]; then
             echo "pause gardée ($file) : des issues touchées par l'arrêt d'urgence n'ont pas encore été rendues à l'humain (${cut% }), et la reprise les relancerait seules, sans commentaire. Relance deliver-stop, qui les rend dès que le board, les sessions et le verrou le permettent." >&2
             exit 1
         fi
         rm -f -- "$file"
+        exec 7>&-
         ready="ready"
         if load_config 2> /dev/null; then
             ready=$STATUS_READY
@@ -58,8 +63,9 @@ fi
 
 # Writes to the pause file go under a lock on the file itself, since two stops
 # may run at once. The time stays on the first line: a pause put by hand (touch)
-# gets one, and a pause removed during this stop is put again. The file is read
-# then rewritten on purpose, under its lock.
+# gets one (note_pending without argument does only that), and a pause removed
+# during this stop is put again. The file is read then rewritten on purpose,
+# under its lock.
 # shellcheck disable=SC2094
 note_pending() {
     (
@@ -68,7 +74,7 @@ note_pending() {
             kept=$(cat "$file" 2> /dev/null || true)
             { now; [ -z "$kept" ] || printf '%s\n' "$kept"; } > "$file"
         fi
-        printf '%s\n' "$*" >> "$file"
+        [ "$#" -eq 0 ] || printf '%s\n' "$*" >> "$file"
     ) 7>> "$file"
 }
 
@@ -90,6 +96,8 @@ is_pending() {
 pending_busy() {
     pause_pending "$file" | awk -v n="$1" '$1 == n { b = $3 } END { print b + 0 }'
 }
+
+[ -n "$(pause_since "$file")" ] || note_pending
 
 config_ok=1
 if ! load_config; then
@@ -132,8 +140,11 @@ owned=" "
 alive=" "
 handled=" "
 settled=" "
+noid=" "
+relisted=" "
 count=0
 fresh=1
+moved=0
 
 stopped_session="sa session est arrêtée, peut-être au milieu d'une étape"
 no_session="elle n'avait plus de session, et la levée de la pause l'aurait relancée seule"
@@ -148,12 +159,14 @@ hand_back() {
         what=$no_session
     fi
     handled="$handled$number "
+    moved=0
     if [ "$move" -eq 1 ] && ! set_status "$number" "$STATUS_NEEDS_HUMAN" < /dev/null 9>&-; then
         echo "$line, passage en « $STATUS_NEEDS_HUMAN » en échec ($SCOPE_HINT)"
         failed=1
         return 1
     fi
     if [ "$move" -eq 1 ]; then
+        moved=1
         line="$line, issue en « $STATUS_NEEDS_HUMAN »"
     else
         status=$(status_of "$number")
@@ -171,20 +184,53 @@ hand_back() {
 
 # What becomes of an issue whose session was cut ($3: 1 when it was working),
 # once its column is known: back to a human when it was being delivered, a
-# comment only when it was cut in the middle of work in another column. An
-# issue GitHub refused is noted for the next stop.
+# comment only when it was cut in the middle of work in another column ($3:
+# 1 as well when an earlier stop moved it but could not comment). An issue
+# GitHub refused is noted for the next stop, the comment owed once its column
+# changed.
 settle() {
     local number="$1" line="$2" busy="$3" status
     status=$(status_of "$number")
     if [ "$status" = "$STATUS_IN_PROGRESS" ] || [ "$status" = "$STATUS_READY" ]; then
-        hand_back "$number" "$line" 1 || { note_pending cut "$number" "$busy"; return 1; }
+        hand_back "$number" "$line" 1 || { note_pending cut "$number" "$((busy || moved))"; return 1; }
     elif [ "$busy" -eq 1 ]; then
-        hand_back "$number" "$line" 0 || { note_pending cut "$number" "$busy"; return 1; }
+        hand_back "$number" "$line" 0 || { note_pending cut "$number" 1; return 1; }
     else
         handled="$handled$number "
         settled="$settled$number "
         echo "$line, issue laissée en « ${status:-hors du projet} »"
     fi
+}
+
+forget_unstopped() {
+    local entry kept=" "
+    for entry in $unstopped; do
+        [ "${entry%%:*}" = "$1" ] || kept="$kept$entry "
+    done
+    unstopped=$kept
+}
+
+# What follows a session of an issue gone ($3: 1 when it was working): the
+# issue is handed back on sure columns, noted otherwise.
+after_stop() {
+    local number="$1" line="$2" busy="$3"
+    case "$number" in
+        *[!0-9]*)
+            echo "$line"
+            return
+            ;;
+    esac
+    if [[ "$handled" == *" $number "* ]]; then
+        echo "$line"
+        return
+    fi
+    [ "$(pending_busy "$number")" -eq 1 ] && busy=1
+    if [ -z "$issues" ] || [ "$fresh" -eq 0 ]; then
+        note_pending cut "$number" "$busy"
+        echo "$line, colonne $([ -z "$issues" ] && echo "non lue" || echo "incertaine") : issue notée, à rendre par le prochain deliver-stop"
+        return
+    fi
+    settle "$number" "$line" "$busy" || true
 }
 
 # Every delivery session of this repository, busy or not, is stopped. Left
@@ -200,7 +246,9 @@ sweep() {
         number=$(issue_of_session "$current" "$worktrees_prefix")
         [ -n "$number" ] || continue
         id=$(jq -r '.id // ""' <<< "$current")
+        [ -z "$id" ] || relisted="$relisted$id "
         [[ -n "$id" && "$seen" == *" $id "* ]] && continue
+        [[ -z "$id" && "$noid" == *" $number "* ]] && continue
         if [ -z "$id" ] || [[ "$listed" != *" $id "* ]]; then
             listed="$listed$id "
             count=$((count + 1))
@@ -215,6 +263,7 @@ sweep() {
         kind=$(jq -r .kind <<< "$current")
         if [ "$kind" != "background" ]; then
             seen="$seen$id "
+            forget_unstopped "$id"
             alive="$alive$number "
             echo "#$number : session interactive${id:+ $id} laissée ouverte, à fermer à la main si besoin"
             continue
@@ -226,39 +275,29 @@ sweep() {
         esac
         if [ -n "$status" ] && [ "$status" = "$STATUS_NEEDS_HUMAN" ] && [ "$busy" -eq 0 ]; then
             seen="$seen$id "
+            forget_unstopped "$id"
             echo "#$number : session $id en pause, laissée ouverte pour sa reprise"
             continue
         fi
         if [ -z "$id" ]; then
+            noid="$noid$number "
             alive="$alive$number "
             echo "#$number : session sans identifiant, à arrêter à la main (claude agents)"
             failed=1
+            case "$number" in
+                *[!0-9]*) ;;
+                *) note_pending cut "$number" "$busy" ;;
+            esac
             continue
         fi
         if ! claude stop "$id" < /dev/null > /dev/null 2>&1 9>&-; then
-            [[ "$unstopped" == *" $id:$number "* ]] || unstopped="$unstopped$id:$number "
+            forget_unstopped "$id"
+            unstopped="$unstopped$id:$number:$busy "
             continue
         fi
-        unstopped=${unstopped/ $id:$number / }
+        forget_unstopped "$id"
         seen="$seen$id "
-        line="#$number : session $id arrêtée"
-        case "$number" in
-            *[!0-9]*)
-                echo "$line"
-                continue
-                ;;
-        esac
-        if [[ "$handled" == *" $number "* ]]; then
-            echo "$line"
-            continue
-        fi
-        [ "$(pending_busy "$number")" -eq 1 ] && busy=1
-        if [ -z "$issues" ] || [ "$fresh" -eq 0 ]; then
-            note_pending cut "$number" "$busy"
-            echo "$line, colonne $([ -z "$issues" ] && echo "non lue" || echo "incertaine") : issue notée, à rendre par le prochain deliver-stop"
-            continue
-        fi
-        settle "$number" "$line" "$busy" || true
+        after_stop "$number" "#$number : session $id arrêtée" "$busy"
     done <<< "$(jq -c '.[]' <<< "$sessions")"
 }
 
@@ -291,8 +330,18 @@ elif [ -n "$issues" ]; then
         fresh=0
     fi
 fi
+relisted=" "
 if sessions=$(sessions_json); then
     sweep "$sessions"
+    # A session that refused to stop and is no longer listed has ended.
+    for entry in $unstopped; do
+        id=${entry%%:*}
+        [[ "$relisted" == *" $id "* ]] && continue
+        forget_unstopped "$id"
+        seen="$seen$id "
+        rest=${entry#*:}
+        after_stop "${rest%:*}" "#${rest%:*} : session $id terminée d'elle-même" "${rest##*:}"
+    done
 else
     echo "seconde lecture des sessions en échec : une session lancée par un passage en cours a pu échapper à l'arrêt."
     failed=1
@@ -300,36 +349,45 @@ else
 fi
 for entry in $unstopped; do
     id=${entry%%:*}
-    number=${entry#*:}
+    rest=${entry#*:}
+    number=${rest%:*}
     alive="$alive$number "
     echo "#$number : arrêt de la session $id en échec, à arrêter à la main (claude stop $id)"
     failed=1
     case "$number" in
         *[!0-9]*) ;;
-        *) note_pending cut "$number" 1 ;;
+        *) note_pending cut "$number" "${rest##*:}" ;;
     esac
+done
+
+# An entry of an issue this stop has handed back is done with, sure columns or
+# not.
+for number in $settled; do
+    drop_pending "$number"
 done
 [ "$count" -gt 0 ] || echo "aucune session de livraison à arrêter."
 
 # 4. The issues an earlier stop (or this one) could not hand back, once the
-# columns are sure and no session of theirs still runs.
-if [ -n "$issues" ] && [ "$fresh" -eq 1 ]; then
-    while read -r number kind busy; do
+# columns and the sessions are sure and no session of theirs still runs.
+if [ -n "$issues" ] && [ "$fresh" -eq 1 ] && [ "$complete" -eq 1 ]; then
+    while read -r number kind due; do
         [ -n "$number" ] || continue
         if [[ "$alive" == *" $number "* ]]; then
             echo "#$number : une session de l'issue tourne encore, issue gardée à rendre par le prochain deliver-stop"
             continue
         fi
-        if [[ "$settled" == *" $number "* ]]; then
-            drop_pending "$number"
-            continue
-        fi
         [[ "$handled" == *" $number "* ]] && continue
         if [ "$kind" = "cut" ]; then
-            settle "$number" "#$number : session coupée par un arrêt précédent" "$busy" && drop_pending "$number"
-        elif [ "$(status_of "$number")" = "$STATUS_IN_PROGRESS" ] && [[ "$owned" != *" $number "* ]]; then
-            hand_back "$number" "#$number : sans session" 1 1 && drop_pending "$number"
+            settle "$number" "#$number : session coupée par un arrêt précédent" "$due" && drop_pending "$number"
+        elif [ "$due" -eq 1 ]; then
+            # Moved by an earlier stop, its comment refused: post it now.
+            hand_back "$number" "#$number : sans session" 0 1 && drop_pending "$number"
+        elif [ "$(status_of "$number")" = "$STATUS_IN_PROGRESS" ] && [[ "$owned" != *" $number "* ]] && [ -d "${worktrees_prefix}$number" ]; then
+            hand_back "$number" "#$number : sans session" 1 1 || note_pending lone "$number" "$moved"
+            [[ "$settled" == *" $number "* ]] && drop_pending "$number"
         else
+            # A session now, another column, or no worktree any more (the
+            # work of a human): nothing to hand back.
             drop_pending "$number"
         fi
     done <<< "$(pause_pending "$file")"
@@ -346,11 +404,11 @@ if [ -n "$issues" ]; then
         [ -d "${worktrees_prefix}$number" ] || continue
         is_pending "$number" && continue
         if [ "$complete" -eq 0 ]; then
-            note_pending lone "$number"
+            note_pending lone "$number" 0
             echo "#$number : sans session vue, liste des sessions ou colonnes incertaines : issue notée, à rendre par le prochain deliver-stop"
             continue
         fi
-        hand_back "$number" "#$number : sans session" 1 1 || note_pending lone "$number"
+        hand_back "$number" "#$number : sans session" 1 1 || note_pending lone "$number" "$moved"
     done
 else
     while read -r worktree; do
@@ -360,7 +418,7 @@ else
         [ -d "$worktree" ] || continue
         [[ "$owned" == *" $number "* ]] && continue
         is_pending "$number" && continue
-        note_pending lone "$number"
+        note_pending lone "$number" 0
         echo "#$number : worktree sans session, colonne non lue : issue notée, à vérifier par le prochain deliver-stop"
     done <<< "$(delivery_worktrees)"
 fi
@@ -393,8 +451,12 @@ if [ -n "$remaining" ]; then
     echo "Issues notées dans le fichier de pause, pas encore rendues à l'humain : ${remaining% }. La reprise est refusée tant qu'il en reste."
 fi
 if [ "$failed" -ne 0 ]; then
-    echo "Arrêt incomplet : règle la cause signalée plus haut puis relance deliver-stop, jusqu'à un code de sortie 0. Si elle persiste : arrête toi-même les sessions signalées, passe en « ${STATUS_NEEDS_HUMAN:-needsHuman} » celles des issues notées qui sont en « ${STATUS_READY:-ready} » ou « ${STATUS_IN_PROGRESS:-inProgress} », puis retire la pause par rm $file, qui ne vérifie plus rien."
-    echo "Rien n'a été supprimé ni poussé. La pause reste posée."
+    echo "Arrêt incomplet : règle la cause signalée plus haut puis relance deliver-stop, jusqu'à un code de sortie 0. Si elle persiste : arrête toi-même les sessions signalées, passe en « ${STATUS_NEEDS_HUMAN:-needsHuman} » celles des issues notées qui sont en « ${STATUS_READY:-ready} » ou « ${STATUS_IN_PROGRESS:-inProgress} », commente chaque issue notée (coupée par l'arrêt d'urgence ; pour la relancer, la remettre en « ${STATUS_READY:-ready} » une fois la pause levée), puis retire la pause par rm $file, qui ne vérifie plus rien."
+    if [ -e "$file" ]; then
+        echo "Rien n'a été supprimé ni poussé. La pause reste posée."
+    else
+        echo "Rien n'a été supprimé ni poussé. La pause a été retirée pendant l'arrêt : la boucle peut repartir."
+    fi
 else
     echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées ou mises en attente en « $STATUS_READY »."
 fi

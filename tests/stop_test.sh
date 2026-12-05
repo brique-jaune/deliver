@@ -582,6 +582,134 @@ test_unreadable_board_notes_the_deliveries_without_session() {
     assert_eq "1" "$(wc -l < "$(pause_path)")" "plus rien en attente"
 }
 
+test_comment_refused_after_the_move_is_posted_by_the_next_stop() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" "deliver #68" background idle "done")"
+    stub_exit gh.issue-comment.1 1
+    "$STOP" > /dev/null || true
+    assert_contains "$(cat "$(pause_path)")" "cut 68 1" "commentaire dû noté"
+    issues "68:Needs human"
+    sessions
+    : > "$STUB_LOG"
+    output=$("$STOP")
+    assert_contains "$output" "#68 : session coupée par un arrêt précédent, issue laissée en « Needs human », commentaire posté" "commentaire posté"
+    assert_contains "$(stub_log)" "La livraison a été coupée" "texte d'une issue coupée"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "entrée effacée"
+}
+
+test_lone_comment_refused_after_the_move_is_posted_by_the_next_stop() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In progress"
+    sessions
+    stub_exit gh.issue-comment.1 1
+    "$STOP" > /dev/null || true
+    assert_contains "$(cat "$(pause_path)")" "lone 68 1" "commentaire dû noté"
+    issues "68:Needs human"
+    : > "$STUB_LOG"
+    output=$("$STOP")
+    assert_contains "$output" "#68 : sans session, issue laissée en « Needs human », commentaire posté" "commentaire posté"
+    assert_contains "$(stub_log)" "mise en attente" "texte d'une livraison sans session"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "entrée effacée"
+}
+
+test_entry_settled_by_the_first_sweep_is_dropped_even_if_the_lock_stays() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    printf '2026-12-05T09:00:00Z\ncut 68 1\n' > "$(pause_path)"
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
+    exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
+    flock -n 8
+    AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&- > /dev/null || true
+    exec 8>&-
+    assert_eq "1" "$(grep -c "^gh issue comment 68" "$STUB_LOG")" "un seul commentaire"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "entrée effacée"
+}
+
+test_unstopped_session_left_paused_by_the_second_sweep_is_not_reported() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In review")")"
+    stub_output gh.api-graphql.2 "$(items_page "$(item_node 68 "Needs human")")"
+    stub_output gh.pr-list '[]'
+    stub_output claude.agents.1 "[$(session a1 "$worktree" "deliver #68" background busy working)]"
+    stub_output claude.agents.2 "[$(session a1 "$worktree" "deliver #68" background idle "done")]"
+    stub_exit claude.stop-a1 1
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_not_contains "$output" "à arrêter à la main" "pas d'échec"
+    assert_contains "$output" "#68 : session a1 en pause, laissée ouverte" "laissée ouverte"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "rien de noté"
+}
+
+test_unstopped_session_gone_by_the_second_sweep_is_settled() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    stub_output claude.agents.1 "[$(session a1 "$worktree" "deliver #68" background busy working)]"
+    stub_output claude.agents.2 '[]'
+    stub_exit claude.stop-a1 1
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$output" "#68 : session a1 terminée d'elle-même, issue en « Needs human »" "rendue"
+    assert_not_contains "$output" "à arrêter à la main" "pas d'échec"
+}
+
+test_session_without_id_is_reported_once_and_its_issue_noted() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session "" "$worktree" "deliver #68" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_eq "1" "$(grep -c "session sans identifiant" <<< "$output")" "une seule ligne"
+    assert_contains "$(cat "$(pause_path)")" "cut 68 1" "issue notée"
+}
+
+test_lone_entry_waits_when_the_sessions_are_unsure() {
+    add_worktree deliver-40 > /dev/null
+    printf '2026-12-05T09:00:00Z\nlone 40 0\n' > "$(pause_path)"
+    issues "40:In progress"
+    stub_output claude.agents.1 '[]'
+    stub_exit claude.agents.2 1
+    "$STOP" > /dev/null || true
+    assert_not_contains "$(stub_log)" "gh issue comment 40" "rien rendu"
+    assert_contains "$(cat "$(pause_path)")" "lone 40" "entrée gardée"
+}
+
+test_lone_entry_without_worktree_is_left_to_the_human() {
+    local code=0
+    printf '2026-12-05T09:00:00Z\nlone 7 0\n' > "$(pause_path)"
+    issues "7:In progress"
+    sessions
+    "$STOP" > /dev/null || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_not_contains "$(stub_log)" "gh issue comment 7" "rien rendu"
+    assert_eq "1" "$(wc -l < "$(pause_path)")" "entrée effacée"
+}
+
+test_pause_put_by_touch_gets_its_time() {
+    : > "$(pause_path)"
+    issues
+    sessions
+    "$STOP" > /dev/null
+    [[ "$(head -n 1 "$(pause_path)")" =~ ^[0-9]{4}- ]] || fail "heure absente"
+}
+
+test_incomplete_stop_asks_for_the_comment() {
+    local output
+    stub_repo
+    stub_exit gh.api-graphql 1
+    stub_output gh.pr-list '[]'
+    sessions
+    output=$("$STOP") || true
+    assert_contains "$output" "commente chaque issue notée" "recours complet"
+}
+
 test_unreadable_board_says_no_comment_is_posted() {
     local output
     stub_repo
