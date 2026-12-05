@@ -656,6 +656,50 @@ test_session_matched_by_name() {
     assert_contains "$output" "#68 en cours" "compte rendu"
 }
 
+# named_session <id> <cwd> <name> <kind> <status> <state>
+named_session() {
+    printf '{"pid":1,"id":"%s","cwd":"%s","kind":"%s","name":"%s","sessionId":"%s-full","status":"%s","state":"%s"}' "$1" "$2" "$4" "$3" "$1" "$5" "$6"
+}
+
+test_session_matched_by_name_in_a_subdirectory_of_the_repo() {
+    local output
+    mkdir -p "$SANDBOX/main/src"
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/main/src" "deliver #68" interactive idle "")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    assert_contains "$output" "#68 en cours" "compte rendu"
+}
+
+test_same_name_in_another_repo_does_not_block_the_issue() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/other" "deliver #68" background busy working)" \
+        "$(named_session a2 "$SANDBOX/main-other" "deliver #68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "#68 lancée" "lancée"
+    assert_not_contains "$output" "#68 en cours" "pas vue en cours"
+}
+
+test_paused_session_of_another_repo_is_not_stopped() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/other/.claude/worktrees/deliver-5" "deliver #5" background idle "done")" \
+        "$(named_session a2 "$SANDBOX/other" "deliver #6" background idle "done")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
+    assert_contains "$output" "#68 lancée" "lancée"
+}
+
+test_sessions_of_another_repo_do_not_count_toward_ceiling() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/other/.claude/worktrees/deliver-1" "deliver #1" background busy working)" \
+        "$(named_session a2 "$SANDBOX/other" "deliver #2" background busy working)"
+    output=$(AUTO_DELIVER_MAX=1 "$TICK")
+    assert_contains "$output" "#68 lancée" "place libre"
+}
+
 test_open_delivery_worktree_is_not_cleaned() {
     local worktree
     worktree=$(add_worktree deliver-68)
