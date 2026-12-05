@@ -121,7 +121,7 @@ test_all_pauses_the_machine_and_stops_every_tracked_repository() {
     assert_contains "$output" "acme/gadgets : en place : deliver-6, branche worktree-deliver-6" "ce qui reste dans gadgets"
     assert_contains "$output" "2 dépôts arrêtés" "bilan"
     assert_contains "$output" "/deliver:auto resume" "reprise"
-    [ -d "$widgets" ] && [ -d "$gadgets" ] || fail "worktree supprimé"
+    if [ ! -d "$widgets" ] || [ ! -d "$gadgets" ]; then fail "worktree supprimé"; fi
     git -C "$SANDBOX/gadgets" rev-parse -q --verify worktree-deliver-6 > /dev/null || fail "branche supprimée"
     assert_not_contains "$(stub_log)" "gh pr close" "aucune PR fermée"
     assert_not_contains "$(stub_log)" "fd9-inherited" "descripteur du verrou non transmis"
