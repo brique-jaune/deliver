@@ -45,14 +45,17 @@ check(.commands.verify; filled; "commands.verify : commande obligatoire, chaîne
 check(.conventions; texts; "conventions : tableau de chaînes attendu"),
 check(.taskWorktreeLinks; texts; "taskWorktreeLinks : tableau de chaînes attendu"),
 check(.branchPrefixes; texts; "branchPrefixes : tableau de chaînes attendu"),
-check(.language; type == "string"; "language : chaîne attendue")'
+check(.language; type == "string"; "language : chaîne attendue"),
+(select(has("session")) | "session : se règle dans .claude/deliver.local.json, jamais dans le fichier partagé")'
 
 DELIVER_LOCAL_VALIDATION="$DELIVER_RULES"'
 def session_error($key; $value):
     if $key == "tokenCommand" then
         if ($value | filled) then empty else "session.tokenCommand : chaîne non vide attendue" end
     elif $key == "settings" then
-        if ($value | type == "object") then empty else "session.settings : objet attendu" end
+        if ($value | type != "object") then "session.settings : objet attendu"
+        elif ($value | has("env") and (.env | type) != "object") then "session.settings.env : objet attendu"
+        else empty end
     else "session.\($key) : clé inconnue" end;
 (keys[] | select(. != "loop" and . != "session") | "\(.) : seules les clés loop et session se règlent localement"),
 (select(has("loop")) | .loop
@@ -143,9 +146,9 @@ load_config() {
     DELIVER_LOCAL_CONFIG_FILE=""
     if [ -f "$local_file" ]; then
         DELIVER_LOCAL_CONFIG_FILE=$local_file
-        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] | del(.session) * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS" "$file" "$local_file")
+        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS" "$file" "$local_file")
     else
-        DELIVER_CONFIG_JSON=$(jq -c "del(.session) | $DELIVER_DEFAULTS" "$file")
+        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
     fi
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)
@@ -171,11 +174,11 @@ session_settings_path() {
 # 600): the Claude Code settings of session.settings, plus, with
 # session.tokenCommand, the restricted token in their environment. gh then reads
 # an empty configuration folder of its own instead of the human's, and git goes
-# through HTTPS with gh's credential helper, so that both act with that token.
-# The token goes through the environment, never a process's arguments. Prints
-# why on failure: the token command fails or prints nothing.
+# through HTTPS with gh's credential helper, never through SSH nor the human's
+# SSH agent, so that both act with that token. The token goes through the
+# environment, never a process's arguments. Prints why on failure.
 write_session_settings() {
-    local file="$1" dir command errors token status reason
+    local file="$1" dir command errors token status reason temporary
     dir=$(dirname "$file")
     command=$(config_get '.session.tokenCommand // ""')
     token=""
@@ -199,20 +202,29 @@ write_session_settings() {
             return 1
         fi
     fi
-    (umask 077 && mkdir -p "$dir/gh") && chmod 700 "$dir" "$dir/gh" || return 1
-    (umask 077 && DELIVER_SESSION_TOKEN="$token" DELIVER_SESSION_GH="$dir/gh" jq '.session.settings // {}
+    if ! { (umask 077 && mkdir -p "$dir/gh") && chmod 700 "$dir" "$dir/gh" && temporary=$(mktemp "$dir/settings.XXXXXX"); }; then
+        echo "réglages des sessions non écrits ($dir)"
+        return 1
+    fi
+    if ! DELIVER_SESSION_TOKEN="$token" DELIVER_SESSION_GH="$dir/gh" jq '.session.settings // {}
         | if env.DELIVER_SESSION_TOKEN != "" then
             .env = ((.env // {}) + {
                 GH_TOKEN: env.DELIVER_SESSION_TOKEN,
                 GITHUB_TOKEN: env.DELIVER_SESSION_TOKEN,
                 GH_CONFIG_DIR: env.DELIVER_SESSION_GH,
+                GIT_SSH_COMMAND: "false",
+                SSH_AUTH_SOCK: "",
                 GIT_CONFIG_COUNT: "4",
                 GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
                 GIT_CONFIG_KEY_1: "credential.helper", GIT_CONFIG_VALUE_1: "!gh auth git-credential",
                 GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:",
                 GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_3: "ssh://git@github.com/"
             })
-          else . end' <<< "$DELIVER_CONFIG_JSON" > "$file.tmp") && mv -f "$file.tmp" "$file"
+          else . end' <<< "$DELIVER_CONFIG_JSON" > "$temporary" || ! mv -f "$temporary" "$file"; then
+        rm -f "$temporary"
+        echo "réglages des sessions non écrits ($file)"
+        return 1
+    fi
 }
 
 take_lock() {

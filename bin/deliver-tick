@@ -97,8 +97,12 @@ prepare_session() {
     local file error
     [ "$session_prepared" -eq 0 ] || return 0
     session_prepared=1
-    [ "$(config_get 'has("session")')" = "true" ] || return 0
     file=$(session_settings_path 9>&-)
+    if [ "$(config_get 'has("session")')" != "true" ]; then
+        # A file left from an earlier setting still holds a token.
+        [ "$dry_run" -eq 1 ] || rm -f "$file"
+        return 0
+    fi
     session_options=(--settings "$file")
     [ "$dry_run" -eq 0 ] || return 0
     if ! error=$(write_session_settings "$file" 9>&-); then
@@ -255,6 +259,7 @@ for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status ==
         report "#$number en revue : $reason, retouche en attente (plafond)"
         continue
     fi
+    prepare_session
     report "#$number en revue : $reason, retouche lancée"
     launch "$number" "$worktree" || continue
     change_status "$number" "$STATUS_IN_PROGRESS"

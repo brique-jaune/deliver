@@ -933,6 +933,63 @@ test_resumed_session_gets_the_settings_file() {
     assert_eq "tok-456" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
 }
 
+test_dead_session_is_resumed_with_the_settings_file() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    write_local '{"session": {"tokenCommand": "echo tok"}}'
+    issues "68:In progress"
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise avec les réglages"
+}
+
+test_review_touch_up_gets_the_settings_file() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    write_local '{"session": {"tokenCommand": "echo tok"}}'
+    issues "68:In review"
+    open_pr CONFLICTING
+    issue_comments
+    output=$("$TICK")
+    assert_contains "$output" "#68 en revue : conflit avec main, retouche lancée" "compte rendu"
+    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "retouche avec les réglages"
+}
+
+test_review_touch_up_is_not_reported_launched_without_token() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    write_local '{"session": {"tokenCommand": "exit 4"}}'
+    issues "68:In review"
+    open_pr CONFLICTING
+    issue_comments
+    output=$("$TICK" 2>&1)
+    assert_not_contains "$output" "retouche lancée" "pas de retouche annoncée"
+    assert_contains "$output" "jeton des sessions illisible (session.tokenCommand : code de sortie 4)" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune retouche"
+}
+
+test_session_environment_overrides_the_given_one() {
+    local file
+    write_local '{"session": {"tokenCommand": "echo tok-real", "settings": {"env": {"GH_TOKEN": "tok-given", "GIT_CONFIG_COUNT": "1", "SSH_AUTH_SOCK": "/agent"}}}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "tok-real" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
+    assert_eq "4" "$(jq -r .env.GIT_CONFIG_COUNT "$file")" "réglages de git"
+    assert_eq "" "$(jq -r .env.SSH_AUTH_SOCK "$file")" "agent SSH de l'humain coupé"
+    assert_eq "false" "$(jq -r .env.GIT_SSH_COMMAND "$file")" "SSH refusé à git"
+}
+
+test_settings_file_is_removed_once_the_sessions_are_not_set() {
+    local file
+    file=$(session_settings_file)
+    mkdir -p "$(dirname "$file")"
+    echo '{"env": {"GH_TOKEN": "tok-old"}}' > "$file"
+    issues 68
+    "$TICK" > /dev/null
+    [ ! -e "$file" ] || fail "ancien fichier de réglages, avec son jeton, gardé"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 -n deliver #68" "lancement sans réglages"
+}
+
 test_previous_settings_file_is_replaced() {
     local file
     write_local '{"session": {"tokenCommand": "echo tok-new"}}'

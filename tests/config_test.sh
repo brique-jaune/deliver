@@ -221,11 +221,8 @@ test_local_file_sets_the_delivery_sessions() {
     assert_eq "true" "$("$CONFIG_BIN" get .session.settings.sandbox.enabled)" "réglages des sessions"
 }
 
-test_delivery_sessions_are_never_set_by_the_shared_file() {
-    config_set '.session = {tokenCommand: "cat shared"}'
-    assert_eq "null" "$("$CONFIG_BIN" get .session.tokenCommand)" "sans fichier local"
-    write_local '{"loop": {"maxParallel": 1}}'
-    assert_eq "null" "$("$CONFIG_BIN" get .session.tokenCommand)" "avec un fichier local sans session"
+test_delivery_sessions_are_refused_in_the_shared_file() {
+    assert_invalid '.session = {tokenCommand: "cat shared"}' "session : se règle dans .claude/deliver.local.json, jamais dans le fichier partagé"
 }
 
 test_each_invalid_session_value_is_reported() {
@@ -233,6 +230,7 @@ test_each_invalid_session_value_is_reported() {
     assert_local_invalid '{"session": {"tokenCommand": ""}}' "session.tokenCommand : chaîne non vide attendue"
     assert_local_invalid '{"session": {"tokenCommand": 3}}' "session.tokenCommand : chaîne non vide attendue"
     assert_local_invalid '{"session": {"settings": []}}' "session.settings : objet attendu"
+    assert_local_invalid '{"session": {"settings": {"env": "x"}}}' "session.settings.env : objet attendu"
     assert_local_invalid '{"session": {"token": "x"}}' "session.token : clé inconnue"
     assert_local_invalid '{"board": {"owner": "globex"}}' "board : seules les clés loop et session se règlent localement"
 }

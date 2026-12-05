@@ -42,11 +42,18 @@ test_without_session_settings_there_is_nothing_to_do() {
     assert_contains "$output" "aucun réglage des sessions de livraison (clé session de $SANDBOX/main/.claude/deliver.local.json)" "message"
 }
 
+test_path_is_printed_without_writing() {
+    write_local '{"session": {"tokenCommand": "touch \"$STUB_DIR/token.ran\"; echo tok"}}'
+    assert_eq "$(session_settings_dir)/settings.json" "$("$SESSION_BIN" path)" "chemin"
+    [ ! -e "$STUB_DIR/token.ran" ] || fail "commande du jeton lancée"
+    [ ! -e "$(session_settings_dir)" ] || fail "dossier créé"
+}
+
 test_unknown_subcommand_shows_usage() {
     local output
     output=$("$SESSION_BIN" token 2>&1)
     assert_eq "1" "$?" "code de sortie"
-    assert_contains "$output" "usage : deliver-session settings" "usage"
+    assert_contains "$output" "usage : deliver-session settings | path" "usage"
 }
 
 run_tests

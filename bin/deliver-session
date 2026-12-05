@@ -5,19 +5,29 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
 usage() {
-    echo "usage : deliver-session settings" >&2
+    echo "usage : deliver-session settings | path" >&2
     exit 1
 }
 
-[ "$#" -eq 1 ] && [ "$1" = "settings" ] || usage
-load_config || exit 1
-if [ "$(config_get 'has("session")')" != "true" ]; then
-    echo "aucun réglage des sessions de livraison (clé session de $(local_config_path))" >&2
-    exit 78
-fi
-file=$(session_settings_path)
-if ! error=$(write_session_settings "$file"); then
-    echo "$error" >&2
-    exit 1
-fi
-echo "$file"
+[ "$#" -eq 1 ] || usage
+case "$1" in
+    path)
+        session_settings_path
+        ;;
+    settings)
+        load_config || exit 1
+        if [ "$(config_get 'has("session")')" != "true" ]; then
+            echo "aucun réglage des sessions de livraison (clé session de $(local_config_path))" >&2
+            exit 78
+        fi
+        file=$(session_settings_path)
+        if ! error=$(write_session_settings "$file"); then
+            echo "$error" >&2
+            exit 1
+        fi
+        echo "$file"
+        ;;
+    *)
+        usage
+        ;;
+esac
