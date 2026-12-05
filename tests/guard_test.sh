@@ -34,7 +34,9 @@ destructive=("git push --force" "git push origin -f" "git push origin +feat/x" "
     "git push --del origin x" "git push --prune origin" "git push --mir origin"
     "git clean --force -d" "git clean -d --force" "git clean -xf" "git clean --forc"
     "git reset --har HEAD~1" "git reset --ha" "git reset --h" "git reset --hard=HEAD"
-    "gh pr --repo a/b merge 5" "gh -R a/b pr merge 5" "gh pr merge --squash 5" "git status && gh pr merge 3")
+    "gh pr --repo a/b merge 5" "gh -R a/b pr merge 5" "gh pr merge --squash 5" "git status && gh pr merge 3"
+    "deliver-stop --resume" "cd . && deliver-stop --resume" "rm -f ../../../.git/deliver.paused"
+    "deliver-pause on" "deliver-pause off" "rm ~/.local/state/deliver/paused")
 
 test_main_repository_is_not_guarded() {
     local command
@@ -74,6 +76,40 @@ test_destructive_git_and_merge_are_blocked() {
     done
     assert_blocked "$worktree/sub" "cd .. && git push --force" "--force"
     assert_blocked "$worktree" "gh pr merge 12" "fusion"
+}
+
+test_emergency_stop_is_allowed() {
+    local worktree
+    worktree=$(delivery_worktree)
+    assert_allowed "$worktree" "deliver-stop"
+    assert_allowed "$worktree" "deliver-stop --check"
+    assert_blocked "$worktree" "deliver-stop --resume" "pause"
+}
+
+test_machine_pause_is_left_to_the_human() {
+    local worktree command
+    worktree=$(delivery_worktree)
+    for command in "deliver-pause on" "deliver-pause off" "/opt/deliver/bin/deliver-pause off" \
+        "cd . && deliver-pause on" "deliver-pause status && deliver-pause off" "bash bin/deliver-pause 'on'" \
+        "rm ~/.local/state/deliver/paused" "rm -f \"\$XDG_STATE_HOME/deliver/paused\"" "cd /tmp && rm -f /home/me/.local/state/deliver//paused"; do
+        assert_blocked "$worktree" "$command" "mettre en pause ou reprendre la machine revient à l'humain (/deliver:auto pause, /deliver:auto resume)."
+    done
+    for command in "deliver-pause status" "deliver-pause status; echo fini" "deliver-pause status && git status" \
+        "cat ~/.local/state/deliver/paused" "rm -f build/deliver-paused.log" "rm -f notes/deliver/pausedness.md" \
+        "deliver-pause" "git add bin/deliver-pause" "shellcheck bin/deliver-pause lib/machine.sh" "grep -n on bin/deliver-pause"; do
+        assert_allowed "$worktree" "$command"
+    done
+}
+
+test_unregistering_a_repository_is_left_to_the_human() {
+    local worktree command
+    worktree=$(delivery_worktree)
+    for command in "deliver-repos remove" "deliver-repos remove acme/widgets" "cd . && deliver-repos 'remove'"; do
+        assert_blocked "$worktree" "$command" "désinscrire un dépôt de la machine revient à l'humain (deliver-repos remove)."
+    done
+    for command in "deliver-repos list" "deliver-repos add" "git add bin/deliver-repos"; do
+        assert_allowed "$worktree" "$command"
+    done
 }
 
 test_ordinary_commands_are_allowed() {

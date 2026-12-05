@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# The only way for a source of work (board sweep, webhook, reminder) to put an
+# issue in the inbox: the worker always decides on the board, never on the
+# content of an item.
+usage() {
+    echo "usage : deliver-inbox add <owner>/<repo> <N> <source> [<colonne>] | list" >&2
+    exit 1
+}
+
+case "${1:-}" in
+    add)
+        if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+            usage
+        fi
+        inbox_add "$2" "$3" "$4" "${5:-}"
+        ;;
+    list)
+        [ "$#" -eq 1 ] || usage
+        dir=$(inbox_dir)
+        while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            read -r name number <<< "$(inbox_parse "$key")"
+            printf '%s#%s\t%s\n' "$name" "$number" "$(tail -n 1 "$dir/$key")"
+        done <<< "$(inbox_keys | sort)"
+        # Taken by a pass that stopped (machine paused meanwhile, for instance):
+        # back in the inbox at the next pass.
+        while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            read -r name number <<< "$(inbox_parse "$key")"
+            printf '%s#%s\t%s (en cours de traitement)\n' "$name" "$number" "$(tail -n 1 "$dir/processing/$key")"
+        done <<< "$(inbox_keys "$dir/processing" | sort)"
+        ;;
+    *)
+        usage
+        ;;
+esac
