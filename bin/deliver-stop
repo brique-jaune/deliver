@@ -25,9 +25,9 @@ case "${1:-}" in
             echo "aucune pause à retirer ($file)."
             exit 0
         fi
-        cut=$(tail -n +2 "$file" | awk '$1 == "cut" { print "#" $2 }' | sort -u | tr '\n' ' ')
+        cut=$(pause_pending "$file" | awk '{ print "#" $1 }' | tr '\n' ' ')
         if [ -n "$cut" ]; then
-            echo "pause gardée ($file) : des issues coupées par l'arrêt n'ont pas encore été rendues à l'humain (${cut% }), et la reprise les relancerait seules. Relance deliver-stop, qui les rend dès que le board est lisible ; ou rends-les toi-même (colonne « besoin d'un humain »), puis rm $file." >&2
+            echo "pause gardée ($file) : des issues touchées par l'arrêt d'urgence n'ont pas encore été rendues à l'humain (${cut% }), et la reprise les relancerait seules, sans commentaire. Relance deliver-stop, qui les rend dès que le board, les sessions et le verrou le permettent." >&2
             exit 1
         fi
         rm -f -- "$file"
@@ -43,17 +43,53 @@ case "${1:-}" in
 esac
 
 failed=0
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # 1. The pause first, before anything that can fail: no pass launches anything
 # from now on, whatever happens next.
 file=$(pause_file)
 if [ -e "$file" ]; then
-    since=$(head -n 1 "$file" 2> /dev/null || true)
+    since=$(pause_since "$file")
     echo "pause déjà posée${since:+ depuis $since} ($file)."
 else
-    date -u +%Y-%m-%dT%H:%M:%SZ > "$file"
+    now > "$file"
     echo "pause posée ($file) : plus aucun passage de la boucle ne lance, ne reprend ni n'arrête de session."
 fi
+
+# Writes to the pause file go under a lock on the file itself, since two stops
+# may run at once. The time stays on the first line: a pause put by hand (touch)
+# gets one, and a pause removed during this stop is put again. The file is read
+# then rewritten on purpose, under its lock.
+# shellcheck disable=SC2094
+note_pending() {
+    (
+        flock 7
+        if [ -z "$(pause_since "$file")" ]; then
+            kept=$(cat "$file" 2> /dev/null || true)
+            { now; [ -z "$kept" ] || printf '%s\n' "$kept"; } > "$file"
+        fi
+        printf '%s\n' "$*" >> "$file"
+    ) 7>> "$file"
+}
+
+# shellcheck disable=SC2094
+drop_pending() {
+    [ -e "$file" ] || return 0
+    (
+        flock 7
+        kept=$(awk -v n="$1" '!(($1 == "cut" || $1 == "lone") && $2 + 0 == n)' "$file")
+        printf '%s\n' "$kept" > "$file"
+    ) 7>> "$file"
+}
+
+is_pending() {
+    pause_pending "$file" | awk -v n="$1" '$1 == n { found = 1 } END { exit !found }'
+}
+
+# 1 when an earlier stop noted the issue cut in the middle of work.
+pending_busy() {
+    pause_pending "$file" | awk -v n="$1" '$1 == n { b = $3 } END { print b + 0 }'
+}
 
 config_ok=1
 if ! load_config; then
@@ -65,7 +101,7 @@ worktrees_prefix="$root/.claude/worktrees/deliver-"
 
 issues=""
 if [ "$config_ok" -eq 1 ] && ! issues=$(project_issues); then
-    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions seront arrêtées, même celles en pause, mais aucune colonne ne sera changée ni aucun commentaire posté."
+    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions seront arrêtées, même celles en pause, mais aucune colonne ne sera changée ni aucun commentaire posté ; les issues touchées sont notées pour le prochain deliver-stop."
     issues=""
     failed=1
 fi
@@ -84,32 +120,23 @@ Pour la relancer : retire la pause (\`/deliver:auto resume\`), puis remets le ti
 EOF
 }
 
+# Sets of words between spaces. seen: session ids dealt with (stopped or left
+# open); listed: session ids counted; unstopped: "<id>:<issue>" of the sessions
+# that refused to stop; owned: issues with a session; alive: issues with a
+# session still running (interactive or unstopped); handled: issues already
+# tried by this stop; settled: issues it has handed back or left as they are.
 seen=" "
-fresh=1
+listed=" "
+unstopped=" "
 owned=" "
+alive=" "
 handled=" "
+settled=" "
 count=0
+fresh=1
 
 stopped_session="sa session est arrêtée, peut-être au milieu d'une étape"
 no_session="elle n'avait plus de session, et la levée de la pause l'aurait relancée seule"
-
-# The issues whose session was stopped while their column was unknown or
-# unsure: kept in the pause file, after its first line, as "cut <N> <busy>"
-# (busy: 1 when the session was working), so that the next stop hands them
-# back, and the pause is not lifted before.
-pending() {
-    tail -n +2 "$file" 2> /dev/null | awk '$1 == "cut" && $2 ~ /^[0-9]+$/ { if (!($2 in b) || $3 == 1) b[$2] = $3 } END { for (n in b) print n, b[n] }' | sort -n
-}
-
-add_pending() {
-    printf 'cut %s %s\n' "$1" "$2" >> "$file"
-}
-
-drop_pending() {
-    local kept
-    kept=$(awk -v n="$1" 'NR == 1 || !($1 == "cut" && $2 == n)' "$file")
-    printf '%s\n' "$kept" > "$file"
-}
 
 # Hands an issue back to a human: column needsHuman when it was being worked
 # on (move=1), and in any case the comment that says how to start again ($4:
@@ -138,21 +165,24 @@ hand_back() {
         return 1
     fi
     [ "$move" -eq 1 ] || line="$line, commentaire posté"
+    settled="$settled$number "
     echo "$line"
 }
 
 # What becomes of an issue whose session was cut ($3: 1 when it was working),
 # once its column is known: back to a human when it was being delivered, a
-# comment only when it was cut in the middle of work in another column.
+# comment only when it was cut in the middle of work in another column. An
+# issue GitHub refused is noted for the next stop.
 settle() {
     local number="$1" line="$2" busy="$3" status
     status=$(status_of "$number")
     if [ "$status" = "$STATUS_IN_PROGRESS" ] || [ "$status" = "$STATUS_READY" ]; then
-        hand_back "$number" "$line" 1
+        hand_back "$number" "$line" 1 || { note_pending cut "$number" "$busy"; return 1; }
     elif [ "$busy" -eq 1 ]; then
-        hand_back "$number" "$line" 0
+        hand_back "$number" "$line" 0 || { note_pending cut "$number" "$busy"; return 1; }
     else
         handled="$handled$number "
+        settled="$settled$number "
         echo "$line, issue laissée en « ${status:-hors du projet} »"
     fi
 }
@@ -162,6 +192,7 @@ settle() {
 # session running this command; and an idle one whose issue waits for a human
 # (as far as the last good read of the board says), which does nothing and is
 # resumed with its whole conversation once the issue is back in the ready column.
+# A session that refuses to stop is tried again by the second sweep.
 sweep() {
     local sessions="$1" current number id kind status line busy
     while read -r current; do
@@ -170,6 +201,10 @@ sweep() {
         [ -n "$number" ] || continue
         id=$(jq -r '.id // ""' <<< "$current")
         [[ -n "$id" && "$seen" == *" $id "* ]] && continue
+        if [ -z "$id" ] || [[ "$listed" != *" $id "* ]]; then
+            listed="$listed$id "
+            count=$((count + 1))
+        fi
         case "$number" in
             *[!0-9]*) ;;
             *) number=$((10#$number)) ;;
@@ -180,7 +215,7 @@ sweep() {
         kind=$(jq -r .kind <<< "$current")
         if [ "$kind" != "background" ]; then
             seen="$seen$id "
-            count=$((count + 1))
+            alive="$alive$number "
             echo "#$number : session interactive${id:+ $id} laissée ouverte, à fermer à la main si besoin"
             continue
         fi
@@ -191,18 +226,21 @@ sweep() {
         esac
         if [ -n "$status" ] && [ "$status" = "$STATUS_NEEDS_HUMAN" ] && [ "$busy" -eq 0 ]; then
             seen="$seen$id "
-            count=$((count + 1))
             echo "#$number : session $id en pause, laissée ouverte pour sa reprise"
             continue
         fi
-        # A session that could not be stopped is tried again by the second sweep.
-        if [ -z "$id" ] || ! claude stop "$id" < /dev/null > /dev/null 2>&1 9>&-; then
-            echo "#$number : arrêt de la session${id:+ $id} en échec, à arrêter à la main (claude stop ${id:-<id>})"
+        if [ -z "$id" ]; then
+            alive="$alive$number "
+            echo "#$number : session sans identifiant, à arrêter à la main (claude agents)"
             failed=1
             continue
         fi
+        if ! claude stop "$id" < /dev/null > /dev/null 2>&1 9>&-; then
+            [[ "$unstopped" == *" $id:$number "* ]] || unstopped="$unstopped$id:$number "
+            continue
+        fi
+        unstopped=${unstopped/ $id:$number / }
         seen="$seen$id "
-        count=$((count + 1))
         line="#$number : session $id arrêtée"
         case "$number" in
             *[!0-9]*)
@@ -214,23 +252,19 @@ sweep() {
             echo "$line"
             continue
         fi
+        [ "$(pending_busy "$number")" -eq 1 ] && busy=1
         if [ -z "$issues" ] || [ "$fresh" -eq 0 ]; then
-            add_pending "$number" "$busy"
-            echo "$line, colonne $([ -z "$issues" ] && echo "non lue" || echo "incertaine") : issue à rendre par le prochain deliver-stop"
+            note_pending cut "$number" "$busy"
+            echo "$line, colonne $([ -z "$issues" ] && echo "non lue" || echo "incertaine") : issue notée, à rendre par le prochain deliver-stop"
             continue
         fi
         settle "$number" "$line" "$busy" || true
     done <<< "$(jq -c '.[]' <<< "$sessions")"
 }
 
-incomplete() {
-    echo "Arrêt incomplet : règle la cause signalée plus haut puis relance deliver-stop, jusqu'à un code de sortie 0 ; si elle persiste, passe toi-même en « ${STATUS_NEEDS_HUMAN:-needsHuman} » les issues nommées plus haut, puis retire la pause par rm $file."
-}
-
 # 2. Stop at once what runs now.
 if ! sessions=$(sessions_json); then
-    echo "« claude agents --json » a échoué ou n'a pas rendu une liste : aucune session arrêtée. La pause reste posée ; arrête les livraisons à la main (claude agents, puis claude stop <id>)." >&2
-    incomplete >&2
+    echo "« claude agents --json » a échoué ou n'a pas rendu une liste : aucune session arrêtée. La pause reste posée ; arrête les livraisons à la main (claude agents, puis claude stop <id>), puis relance deliver-stop pour rendre leurs issues. Arrêt incomplet." >&2
     exit 1
 fi
 sweep "$sessions"
@@ -238,8 +272,8 @@ sweep "$sessions"
 # 3. A pass that started before the pause may still launch a session: wait for
 # it to end, then stop what it launched. The columns may have changed during
 # the wait: issues are handed back on fresh ones only (fresh=0: stop, note the
-# issue as pending, change and post nothing). The first read still names the
-# deliveries left without a session, and tells which idle sessions are paused.
+# issue, change and post nothing). The first read still names the deliveries
+# left without a session, and tells which idle sessions are paused.
 wait=${AUTO_DELIVER_STOP_WAIT:-60}
 complete=1
 if ! wait_lock "$wait"; then
@@ -264,34 +298,71 @@ else
     failed=1
     complete=0
 fi
+for entry in $unstopped; do
+    id=${entry%%:*}
+    number=${entry#*:}
+    alive="$alive$number "
+    echo "#$number : arrêt de la session $id en échec, à arrêter à la main (claude stop $id)"
+    failed=1
+    case "$number" in
+        *[!0-9]*) ;;
+        *) note_pending cut "$number" 1 ;;
+    esac
+done
 [ "$count" -gt 0 ] || echo "aucune session de livraison à arrêter."
 
-# 4. The issues cut by an earlier stop that could not hand them back.
+# 4. The issues an earlier stop (or this one) could not hand back, once the
+# columns are sure and no session of theirs still runs.
 if [ -n "$issues" ] && [ "$fresh" -eq 1 ]; then
-    while read -r number busy; do
+    while read -r number kind busy; do
         [ -n "$number" ] || continue
-        if [[ "$handled" == *" $number "* ]] || settle "$number" "#$number : session coupée par un arrêt précédent" "$busy"; then
+        if [[ "$alive" == *" $number "* ]]; then
+            echo "#$number : une session de l'issue tourne encore, issue gardée à rendre par le prochain deliver-stop"
+            continue
+        fi
+        if [[ "$settled" == *" $number "* ]]; then
+            drop_pending "$number"
+            continue
+        fi
+        [[ "$handled" == *" $number "* ]] && continue
+        if [ "$kind" = "cut" ]; then
+            settle "$number" "#$number : session coupée par un arrêt précédent" "$busy" && drop_pending "$number"
+        elif [ "$(status_of "$number")" = "$STATUS_IN_PROGRESS" ] && [[ "$owned" != *" $number "* ]]; then
+            hand_back "$number" "#$number : sans session" 1 1 && drop_pending "$number"
+        else
             drop_pending "$number"
         fi
-    done <<< "$(pending)"
+    done <<< "$(pause_pending "$file")"
 fi
-pending_numbers=" $(pending | awk '{ print $1 }' | tr '\n' ' ')"
 
 # 5. A delivery left without any session (dead session) would be relaunched by
 # the first pass after the pause is lifted: hand it back as well. Only when the
-# sessions are known for sure: a pass still running may have relaunched it.
+# sessions and the columns are known for sure: otherwise it is noted for the
+# next stop, like every delivery worktree without session when the board could
+# not be read at all.
 if [ -n "$issues" ]; then
     for number in $(jq -r --arg progress "$STATUS_IN_PROGRESS" '[.[] | select(.status == $progress) | .number] | unique | .[]' <<< "$issues"); do
-        [[ "$owned" == *" $number "* ]] && continue
-        [[ "$handled" == *" $number "* ]] && continue
-        [[ "$pending_numbers" == *" $number "* ]] && continue
+        [[ "$owned" == *" $number "* || "$handled" == *" $number "* ]] && continue
         [ -d "${worktrees_prefix}$number" ] || continue
+        is_pending "$number" && continue
         if [ "$complete" -eq 0 ]; then
-            echo "#$number : sans session vue, laissée en « $STATUS_IN_PROGRESS » faute d'une liste sûre des sessions : relance deliver-stop, ou passe-la toi-même en « $STATUS_NEEDS_HUMAN » avant de lever la pause, qui la relancerait seule"
+            note_pending lone "$number"
+            echo "#$number : sans session vue, liste des sessions ou colonnes incertaines : issue notée, à rendre par le prochain deliver-stop"
             continue
         fi
-        hand_back "$number" "#$number : sans session" 1 1 || true
+        hand_back "$number" "#$number : sans session" 1 1 || note_pending lone "$number"
     done
+else
+    while read -r worktree; do
+        number=${worktree#"$worktrees_prefix"}
+        [[ -n "$number" && "$number" != *[!0-9]* ]] || continue
+        number=$((10#$number))
+        [ -d "$worktree" ] || continue
+        [[ "$owned" == *" $number "* ]] && continue
+        is_pending "$number" && continue
+        note_pending lone "$number"
+        echo "#$number : worktree sans session, colonne non lue : issue notée, à vérifier par le prochain deliver-stop"
+    done <<< "$(delivery_worktrees)"
 fi
 
 # 6. What stays: nothing is removed, nothing is pushed.
@@ -315,6 +386,16 @@ while read -r worktree; do
     echo "en place : $(basename "$worktree"), branche $branch${pr:+, PR #$pr}"
 done <<< "$worktrees"
 [ "$prs_ok" -eq 1 ] || echo "PR ouvertes non lues (gh pr list en échec) : elles restent ouvertes."
-[ "$failed" -eq 0 ] || incomplete
-echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées ou mises en attente en « ${STATUS_READY:-ready} »."
+
+remaining=$(pause_pending "$file" | awk '{ print "#" $1 }' | tr '\n' ' ')
+if [ -n "$remaining" ]; then
+    failed=1
+    echo "Issues notées dans le fichier de pause, pas encore rendues à l'humain : ${remaining% }. La reprise est refusée tant qu'il en reste."
+fi
+if [ "$failed" -ne 0 ]; then
+    echo "Arrêt incomplet : règle la cause signalée plus haut puis relance deliver-stop, jusqu'à un code de sortie 0. Si elle persiste : arrête toi-même les sessions signalées, passe en « ${STATUS_NEEDS_HUMAN:-needsHuman} » celles des issues notées qui sont en « ${STATUS_READY:-ready} » ou « ${STATUS_IN_PROGRESS:-inProgress} », puis retire la pause par rm $file, qui ne vérifie plus rien."
+    echo "Rien n'a été supprimé ni poussé. La pause reste posée."
+else
+    echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées ou mises en attente en « $STATUS_READY »."
+fi
 exit "$failed"

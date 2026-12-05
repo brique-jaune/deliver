@@ -180,14 +180,43 @@ pause_file() {
     echo "$common/deliver.paused"
 }
 
+# The time the pause was put, from the first line of the pause file; empty when
+# that line is no time (a pause put by hand with touch).
+pause_since() {
+    local file="$1" first
+    first=$(head -n 1 "$file" 2> /dev/null || true)
+    [[ "$first" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] && echo "$first"
+    return 0
+}
+
+# The issues an emergency stop could not hand back to a human yet, kept in the
+# pause file after its time line: "cut <N> <busy>" (its session was stopped,
+# busy: 1 when it was working) or "lone <N>" (a delivery seen without session).
+# Prints one line per issue, "<N> <cut|lone> <busy>", nothing without a file.
+pause_pending() {
+    local file="$1"
+    [ -e "$file" ] || return 0
+    awk '($1 == "cut" || $1 == "lone") && $2 ~ /^[0-9]+$/ {
+        n = $2 + 0
+        if (!(n in kind) || $1 == "cut") kind[n] = $1
+        if ($1 == "cut" && $3 == 1) busy[n] = 1
+    }
+    END { for (n in kind) print n, kind[n], (n in busy) ? 1 : 0 }' "$file" 2> /dev/null | sort -n || true
+}
+
 # Prints one line saying the loop is paused, and since when, or fails when it
 # is not.
 pause_notice() {
-    local file since
+    local file since pending
     file=$(pause_file) || return 1
     [ -e "$file" ] || return 1
-    since=$(head -n 1 "$file" 2> /dev/null || true)
-    echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $file."
+    since=$(pause_since "$file")
+    pending=$(pause_pending "$file" | awk '{ print "#" $1 }' | tr '\n' ' ')
+    if [ -n "$pending" ]; then
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Des issues coupées par l'arrêt d'urgence attendent d'être rendues à l'humain (${pending% }) : relance deliver-stop, qui les rend, avant de reprendre par /deliver:auto resume."
+    else
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $file."
+    fi
 }
 
 delivery_worktrees() {

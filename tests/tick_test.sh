@@ -679,6 +679,15 @@ test_paused_loop_does_nothing() {
     assert_eq "1" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-69)" "aucun ménage"
 }
 
+test_paused_loop_names_the_issues_still_to_hand_back() {
+    local output
+    printf '2026-12-05T09:00:00Z\ncut 68 1\nlone 70\n' > "$SANDBOX/main/.git/deliver.paused"
+    output=$("$TICK" 2>&1) || true
+    assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z" "heure"
+    assert_contains "$output" "(#68 #70) : relance deliver-stop" "issues nommées"
+    assert_not_contains "$output" ", ou rm" "pas de rm proposé"
+}
+
 test_paused_loop_is_seen_from_a_worktree() {
     local worktree output
     pause_loop
