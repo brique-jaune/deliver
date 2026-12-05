@@ -899,6 +899,9 @@ test_delivery_session_gets_its_token_and_settings_by_file() {
     assert_eq "tok-123" "$(jq -r .env.GITHUB_TOKEN "$file")" "jeton pour les autres outils"
     assert_eq "1" "$(jq -r .env.FOO "$file")" "env des réglages gardé"
     assert_eq "true" "$(jq -r .sandbox.enabled "$file")" "réglages"
+    assert_eq "$SANDBOX/main/.git/deliver-session/gh" "$(jq -r .env.GH_CONFIG_DIR "$file")" "configuration de gh à part"
+    assert_eq "700" "$(stat -c %a "$SANDBOX/main/.git/deliver-session/gh")" "configuration de gh privée"
+    assert_eq "" "$(ls -A "$SANDBOX/main/.git/deliver-session/gh")" "configuration de gh vide"
     assert_eq "4" "$(jq -r .env.GIT_CONFIG_COUNT "$file")" "réglages de git"
     assert_eq "credential.helper= credential.helper=!gh auth git-credential url.https://github.com/.insteadOf=git@github.com: url.https://github.com/.insteadOf=ssh://git@github.com/" \
         "$(jq -r '[range(4) as $i | "\(.env["GIT_CONFIG_KEY_\($i)"])=\(.env["GIT_CONFIG_VALUE_\($i)"])"] | join(" ")' "$file")" "git par HTTPS avec gh"

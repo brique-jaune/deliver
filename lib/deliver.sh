@@ -157,6 +157,58 @@ load_config() {
     STATUS_DONE=$(config_get .statuses.done)
 }
 
+session_settings_path() {
+    echo "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/deliver-session/settings.json"
+}
+
+# Writes the delivery sessions' settings to a private file (folder 700, file
+# 600): the Claude Code settings of session.settings, plus, with
+# session.tokenCommand, the restricted token in their environment. gh then reads
+# an empty configuration folder of its own instead of the human's, and git goes
+# through HTTPS with gh's credential helper, so that both act with that token.
+# The token goes through the environment, never a process's arguments. Prints
+# why on failure: the token command fails or prints nothing.
+write_session_settings() {
+    local file="$1" dir command errors token status reason
+    dir=$(dirname "$file")
+    command=$(config_get '.session.tokenCommand // ""')
+    token=""
+    if [ -n "$command" ]; then
+        errors=$(mktemp)
+        if token=$(cd "$(main_root)" && bash -c "$command" < /dev/null 2> "$errors"); then
+            status=0
+        else
+            status=$?
+        fi
+        reason=$(sed '/^[[:space:]]*$/d' "$errors" | tail -n 1)
+        rm -f "$errors"
+        token=$(head -n 1 <<< "$token" | tr -d '[:space:]')
+        if [ "$status" -ne 0 ] || [ -z "$token" ]; then
+            if [ "$status" -eq 0 ]; then
+                reason="sortie vide"
+            elif [ -z "$reason" ]; then
+                reason="code de sortie $status"
+            fi
+            echo "jeton des sessions illisible (session.tokenCommand : $reason)"
+            return 1
+        fi
+    fi
+    (umask 077 && mkdir -p "$dir/gh") && chmod 700 "$dir" "$dir/gh" || return 1
+    (umask 077 && DELIVER_SESSION_TOKEN="$token" DELIVER_SESSION_GH="$dir/gh" jq '.session.settings // {}
+        | if env.DELIVER_SESSION_TOKEN != "" then
+            .env = ((.env // {}) + {
+                GH_TOKEN: env.DELIVER_SESSION_TOKEN,
+                GITHUB_TOKEN: env.DELIVER_SESSION_TOKEN,
+                GH_CONFIG_DIR: env.DELIVER_SESSION_GH,
+                GIT_CONFIG_COUNT: "4",
+                GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
+                GIT_CONFIG_KEY_1: "credential.helper", GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+                GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:",
+                GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_3: "ssh://git@github.com/"
+            })
+          else . end' <<< "$DELIVER_CONFIG_JSON" > "$file.tmp") && mv -f "$file.tmp" "$file"
+}
+
 take_lock() {
     [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ] && return 0
     exec 9> "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/auto-deliver.lock"

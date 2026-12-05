@@ -87,58 +87,24 @@ session_id_of() {
     sed -n 's/^backgrounded · \([^ ]*\) ·.*/\1/p' <<< "$1" | tail -n 1
 }
 
-# The delivery sessions' own settings (key session of .claude/deliver.local.json):
-# Claude Code settings, plus the restricted token in their environment, with git
-# sent through HTTPS and gh's credential helper so that it pushes with that
-# token. They go to a private file passed by --settings, so the token never
-# shows in a process's arguments. Prepared once per pass, before the first
-# session is launched or stopped; a token that cannot be read stops the pass.
+# The delivery sessions' own settings (key session of .claude/deliver.local.json),
+# written to a private file passed by --settings (see write_session_settings).
+# Prepared once per pass, before the first session is launched or stopped; a
+# token that cannot be read stops the pass.
 session_options=()
 session_prepared=0
 prepare_session() {
-    local command errors token status reason dir file
+    local file error
     [ "$session_prepared" -eq 0 ] || return 0
     session_prepared=1
     [ "$(config_get 'has("session")')" = "true" ] || return 0
-    dir="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 9>&-)/deliver-session"
-    file="$dir/settings.json"
+    file=$(session_settings_path 9>&-)
     session_options=(--settings "$file")
     [ "$dry_run" -eq 0 ] || return 0
-    command=$(config_get '.session.tokenCommand // ""')
-    token=""
-    if [ -n "$command" ]; then
-        errors=$(mktemp)
-        if token=$(cd "$root" && bash -c "$command" < /dev/null 2> "$errors" 9>&-); then
-            status=0
-        else
-            status=$?
-        fi
-        reason=$(sed '/^[[:space:]]*$/d' "$errors" | tail -n 1)
-        rm -f "$errors"
-        token=$(head -n 1 <<< "$token" | tr -d '[:space:]')
-        if [ "$status" -ne 0 ] || [ -z "$token" ]; then
-            if [ "$status" -eq 0 ]; then
-                reason="sortie vide"
-            elif [ -z "$reason" ]; then
-                reason="code de sortie $status"
-            fi
-            echo "${prefix}passage arrêté : jeton des sessions illisible (session.tokenCommand : $reason)" >&2
-            exit 1
-        fi
+    if ! error=$(write_session_settings "$file" 9>&-); then
+        echo "${prefix}passage arrêté : $error" >&2
+        exit 1
     fi
-    (umask 077 && mkdir -p "$dir") && chmod 700 "$dir"
-    (umask 077 && DELIVER_SESSION_TOKEN="$token" jq '.session.settings // {}
-        | if env.DELIVER_SESSION_TOKEN != "" then
-            .env = ((.env // {}) + {
-                GH_TOKEN: env.DELIVER_SESSION_TOKEN,
-                GITHUB_TOKEN: env.DELIVER_SESSION_TOKEN,
-                GIT_CONFIG_COUNT: "4",
-                GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
-                GIT_CONFIG_KEY_1: "credential.helper", GIT_CONFIG_VALUE_1: "!gh auth git-credential",
-                GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:",
-                GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_3: "ssh://git@github.com/"
-            })
-          else . end' <<< "$DELIVER_CONFIG_JSON" > "$file.tmp" 9>&-) && mv -f "$file.tmp" "$file"
 }
 
 launch() {
