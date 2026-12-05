@@ -823,8 +823,9 @@ test_tick_after_stop_does_nothing() {
     "$STOP" > /dev/null
     : > "$STUB_LOG"
     output=$("$BIN_DIR/deliver-tick")
-    assert_contains "$output" "boucle en pause" "passage inerte"
-    assert_eq "" "$(stub_log)" "aucun appel"
+    assert_contains "$output" "acme/widgets : boucle en pause" "passage inerte"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
 
 test_check_passes_without_pause() {
