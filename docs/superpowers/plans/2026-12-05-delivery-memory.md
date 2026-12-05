@@ -7,9 +7,10 @@ Taille M : un nouvel exécutable (contrat de fichiers), une clé de configuratio
 - Pour l'utilisateur : chaque livraison lit au cadrage ce que les précédentes ont appris sur le dépôt (pièges de l'outillage, retours de revue récurrents, conventions implicites), et en laisse à son tour au rapport ou après une retouche demandée en revue. `/deliver:memory` trie cette mémoire (doublons, notes périmées) et propose de faire passer les leçons stables dans les conventions ; la boucle le lance seule tous les `memory.tidyDays` jours.
 - Côté technique :
   - mémoire dans `<git-common-dir>/deliver-memory/` du dépôt cible : hors des worktrees et de tout arbre de travail, jamais versionnée, partagée par tous les worktrees ; une note par fichier `<nom>.md` (première ligne : le résumé), et `index.md` régénéré à chaque écriture ;
-  - `bin/deliver-memory path | index | show <nom>… | write <nom> <fichier> | remove <nom>… | due | tidied` ; plafonds : 30 notes, résumé de 150 caractères au plus, note de 1 500 octets au plus ; écritures sous verrou `flock` ;
+  - `bin/deliver-memory path | index | show <nom>… | write <nom> <fichier> | remove <nom>… | proposals [<fichier> | --count] | due | tidied` ; plafonds : 30 notes, résumé de 150 caractères au plus, note de 1 500 octets au plus ; écritures sous verrou `flock` ;
+  - propositions du tri pour les conventions dans `proposals.md`, une ligne `- ` par proposition, 4 000 octets au plus : ni une note, ni dans l'index ;
   - `memory.tidyDays` (défaut 7) dans `.claude/deliver.json` ;
-  - `deliver-tick` : session `deliver memory` lancée dans le dépôt principal (`/deliver:memory --auto`) quand le tri est dû et qu'une place est libre sous le plafond ; arrêtée une fois finie, ou bloquée ;
+  - `deliver-tick` : session `deliver memory` en arrière-plan lancée dans le dépôt principal (`/deliver:memory --auto`) quand le tri est dû et qu'une place est libre sous le plafond, avant les issues à lancer ; elle occupe une place tant qu'elle tourne, est arrêtée une fois finie (avec le nombre de propositions au compte rendu) ou bloquée ;
   - `skills/memory/SKILL.md` (`/deliver:memory [--auto]`) ;
   - `/deliver:manual` : lecture de l'index au cadrage, notes à l'étape 10 ;
   - README et `docs/design.md`, permission `Bash(deliver-memory *)` dans `/deliver:setup`.

@@ -23,8 +23,8 @@ Sortie attendue : une mémoire des livraisons plus courte et juste, et, s'il y e
 ## 1. Entrée
 
 1. `deliver-config check`. Un échec : s'arrêter en relayant son message et en disant de lancer `/deliver:setup`.
-2. `deliver-memory index`. Vide : `deliver-memory tidied`, puis « Mémoire vide, rien à trier. » et fin.
-3. `deliver-memory show <nom>…` avec tous les noms de l'index, et `deliver-memory proposals` (propositions d'un tri précédent, pas encore reprises).
+2. `deliver-memory index` et `deliver-memory proposals` (propositions d'un tri précédent, pas encore reprises). Les deux vides : `deliver-memory tidied`, puis « Mémoire vide, rien à trier. » et fin. Index vide mais propositions en attente : passer directement à l'étape 5 avec elles.
+3. `deliver-memory show <nom>…` avec tous les noms de l'index.
 4. Ce que le dépôt dit déjà : `git fetch origin`, puis les fichiers de `deliver-config get '.conventions[]'` et le README, lus sur `origin/main` (`git show origin/main:<chemin>`), et, pour chaque pointeur d'une note, sa cible sur `origin/main` (`git show`, `git grep`) ou sur GitHub (`gh issue view`, `gh pr view`).
 
 ## 2. Décider, note par note
