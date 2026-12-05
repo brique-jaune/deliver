@@ -46,6 +46,7 @@ Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la 
 - `/deliver:prepare <#issue>` : réécrit l'issue en ticket prêt à livrer (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et pose dans un commentaire de l'issue (`<!-- deliver:questions -->`) les questions dont seul l'humain a la réponse ; à relancer après les réponses, qu'il intègre au ticket. Lecture seule du dépôt, ne touche pas au board et refuse une issue « prête » ou « en cours », que la boucle prendrait pendant la préparation : passer l'issue dans la colonne « prête » reste un geste humain. Interactif : `gh issue edit` demande l'autorisation, il n'a pas d'entrée dans les permissions ci-dessous.
 - `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avant la PR, un test E2E, confié à un agent de test s'il y en a un parmi les agents disponibles (sinon `general-purpose`), peuple la base de l'environnement du worktree avec les données que demande la fonctionnalité, essaie chaque acceptance criterion comme un utilisateur, corrige les écarts et poste le tableau des essais (critère, procédure, résultat, conformité) dans un commentaire de l'issue (`<!-- deliver:e2e -->`), avec, si la livraison change l'interface, les captures qui le prouvent dans une section dépliable (aucune pour une refacto ou un ajout côté serveur) ; un écart insoluble passe par un humain. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
 - `/deliver:auto [tick]` : vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval> /deliver:auto tick`. Chaque passage lance `deliver-tick`.
+- `/deliver:memory [--auto]` : trie la mémoire des livraisons (voir plus bas) : fusionne les doublons, retire les notes périmées ou déjà écrites ailleurs, ramène chaque note à des pointeurs, et propose de faire passer les leçons stables dans les conventions du dépôt. Lecture seule du dépôt : une proposition se livre par une issue ou `/deliver:manual`. Interactif ; la boucle le lance seule avec `--auto` tous les `memory.tidyDays` jours.
 
 Toutes, sauf `/deliver:setup`, refusent de démarrer sans configuration valide et renvoient vers `/deliver:setup`.
 
@@ -94,6 +95,7 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `loop.interval` | non | `5m` | intervalle de `/loop` (`\d+[smhd]`) |
 | `loop.maxParallel` | non | `2` | nombre maximal de livraisons actives |
 | `loop.stallMinutes` | non | `45` | minutes sans activité avant qu'une session soit déclarée bloquée |
+| `memory.tidyDays` | non | `7` | jours entre deux tris de la mémoire des livraisons lancés par la boucle |
 | `commands.verify` | oui | | vérification complète avant la PR |
 | `commands.worktreeSetup` | non | | préparation d'un nouveau worktree |
 | `commands.resume` | non | | remise en route d'un worktree existant |
@@ -151,12 +153,13 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 |---|---|
 | `deliver-config check \| get <filtre jq> \| show \| path [--local]` | valide la configuration et les réglages locaux (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. »), lit une valeur avec les réglages locaux et les défauts appliqués, liste chaque valeur effective avec son origine, donne le fichier lu (`--local` : celui des réglages locaux) |
 | `deliver-run <nom> [arguments…]` | lance une commande du projet |
-| `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), compte rendu d'une ligne par issue, puis ménage |
+| `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), tri de la mémoire des livraisons quand il est dû, compte rendu d'une ligne par issue, puis ménage |
 | `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur l'issue, en l'ajoutant au board au besoin |
 | `deliver-status --get <N>` | donne la colonne de l'issue dans le board (rien si elle n'y est pas) |
 | `deliver-status --check` | vérifie que le board est lisible et que son champ de statut a les cinq colonnes |
 | `deliver-clean` | ménage des worktrees `deliver-*` terminés |
 | `deliver-progress <N> <fichier>` | écrit ou réécrit le commentaire de suivi de l'issue (`<!-- deliver:progress -->`) |
+| `deliver-memory path \| index \| show <nom>... \| write <nom> <fichier> \| remove <nom>... \| proposals [<fichier> \| --count] \| due \| tidied` | lit et écrit la mémoire des livraisons : dossier, index, détail des notes, écriture ou remplacement d'une note (refusée au-delà des plafonds), retrait, propositions du tri pour les conventions (lues, remplacées ou comptées), échéance du tri (code 0 : dû, 1 : rien à trier, 2 : erreur), tri marqué fait |
 | `deliver-captures <N> <image>...` | publie les captures du test E2E sur la branche `deliver-e2e-captures` de origin et affiche une URL par image, figée sur le commit, pour le commentaire `<!-- deliver:e2e -->` |
 | `deliver-board projects \| create \| field \| add-options` | aides de `/deliver:setup` (projets d'un propriétaire, création et lien au dépôt, options du champ de statut, ajout d'options en gardant leurs identifiants) |
 
@@ -176,6 +179,7 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
       "Bash(deliver-clean)",
       "Bash(deliver-progress *)",
       "Bash(deliver-captures *)",
+      "Bash(deliver-memory *)",
       "Bash(deliver-board *)",
       "Bash(gh issue view *)",
       "Bash(gh issue comment *)",
@@ -203,7 +207,15 @@ Seules les commandes que les sessions lancent elles-mêmes y figurent : les appe
 
 ## État
 
-Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
+Le plugin ne garde rien chez lui. L'état durable d'une livraison est la colonne de son issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
+
+### Mémoire des livraisons
+
+Ce qu'une livraison apprend sur le dépôt et qu'on ne peut relire nulle part ailleurs (piège de l'outillage, commande qui échoue, convention implicite, retour de revue qui reviendrait) sert aux suivantes. La mémoire vit dans `<git-common-dir>/deliver-memory/` du dépôt cible (`deliver-memory path`) : hors de tout arbre de travail, jamais versionnée, commune au dépôt principal et à ses worktrees, propre à la machine. Une note par fichier `<nom>.md`, dont la première ligne est le résumé ; `index.md`, régénéré à chaque écriture, liste les résumés ; `proposals.md` garde les propositions du tri pour les conventions, hors de l'index.
+
+- `/deliver:manual` lit l'index au cadrage, puis le détail des seules notes du sujet ; avant son rapport, à chaque livraison et à chaque retouche après la PR, il note ce qu'il aurait voulu savoir avant de commencer, en pointeurs (`chemin:ligne`, `#N`, PR, commande), jamais en copie.
+- Plafonds, tenus par `deliver-memory write` : 30 notes, résumé de 150 caractères, note de 1 500 octets. Mémoire pleine : la leçon rejoint une note proche, ou attend le tri.
+- `/deliver:memory` trie : à la main, ou par la boucle tous les `memory.tidyDays` jours (session `deliver memory` en arrière-plan dans le dépôt principal, qui occupe une place sous `loop.maxParallel` et passe avant les issues à lancer).
 
 ## Développement
 
