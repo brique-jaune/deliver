@@ -215,6 +215,36 @@ test_worktree_config_is_the_one_read() {
     assert_eq "acme" "$("$CONFIG_BIN" get .board.owner)" "dépôt principal"
 }
 
+test_get_main_reads_the_main_repository_config() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    mkdir -p "$worktree/.claude"
+    jq '.e2e = true' "$CONFIG" > "$worktree/.claude/deliver.json"
+    config_set '.e2e = false'
+    assert_eq "true" "$(cd "$worktree" && "$CONFIG_BIN" get .e2e)" "get lit le worktree"
+    assert_eq "false" "$(cd "$worktree" && "$CONFIG_BIN" get --main .e2e)" "get --main lit le dépôt principal"
+    jq '.e2e = "non"' "$CONFIG" > "$SANDBOX/other.json"
+    mv "$SANDBOX/other.json" "$CONFIG"
+    (cd "$worktree" && "$CONFIG_BIN" get --main .e2e > /dev/null 2>&1)
+    assert_eq "1" "$?" "configuration du dépôt principal invalide"
+}
+
+test_get_main_falls_back_without_a_main_config() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    mkdir -p "$worktree/.claude"
+    jq '.e2e = false' "$CONFIG" > "$worktree/.claude/deliver.json"
+    rm "$CONFIG"
+    assert_eq "false" "$(cd "$worktree" && "$CONFIG_BIN" get --main .e2e)" "repli sur le worktree"
+}
+
+test_get_main_keeps_the_imposed_file() {
+    jq '.e2e = false' "$CONFIG" > "$SANDBOX/other.json"
+    assert_eq "false" "$(DELIVER_CONFIG="$SANDBOX/other.json" "$CONFIG_BIN" get --main .e2e)" "DELIVER_CONFIG prime"
+    "$CONFIG_BIN" get --main > /dev/null 2>&1
+    assert_eq "1" "$?" "filtre manquant"
+}
+
 test_environment_variable_imposes_the_file() {
     jq '.board.owner = "initech"' "$CONFIG" > "$SANDBOX/other.json"
     assert_eq "$SANDBOX/other.json" "$(DELIVER_CONFIG="$SANDBOX/other.json" "$CONFIG_BIN" path)" "chemin"
