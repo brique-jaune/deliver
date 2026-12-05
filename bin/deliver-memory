@@ -155,7 +155,8 @@ write_proposals() {
 due() {
     local days stamp=0
     load_config || exit 2
-    days=$(config_get .memory.tidyDays)
+    # floor writes 7.0 or 1e1, which the configuration accepts, as a plain integer.
+    days=$(config_get '.memory.tidyDays | floor')
     [ -d "$dir" ] && [ -n "$(notes)" ] || return 1
     if [ -r "$dir/.tidied" ]; then
         stamp=$(cat "$dir/.tidied")

@@ -123,6 +123,16 @@ test_tidy_is_due_after_the_configured_days() {
     config_set '.memory.tidyDays = 10'
     "$MEMORY" due
     assert_eq "1" "$?" "plafond de dix jours"
+    printf '%s\n' "$(jq -c 'del(.memory)' "$CONFIG" | sed 's/^{/{"memory":{"tidyDays":1e1},/')" > "$CONFIG"
+    "$MEMORY" tidied
+    "$MEMORY" due
+    assert_eq "1" "$?" "1e1 : pas dû juste après le tri"
+    echo $(($(date +%s) - 11 * 86400)) > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "1e1 : dû après onze jours"
+    printf '%s\n' "$(jq -c 'del(.memory)' "$CONFIG" | sed 's/^{/{"memory":{"tidyDays":7.0},/')" > "$CONFIG"
+    "$MEMORY" due
+    assert_eq "0" "$?" "7.0 : dû après onze jours"
     config_set '.memory.tidyDays = 3650'
     "$MEMORY" tidied
     "$MEMORY" due
