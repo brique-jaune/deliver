@@ -11,7 +11,9 @@ usage() {
     exit 1
 }
 
-[ "$#" -eq 1 ] && [ "$1" = "boards" ] || usage
+if [ "$#" -ne 1 ] || [ "$1" != "boards" ]; then
+    usage
+fi
 tracked=$(tracked_repos)
 if [ -z "$tracked" ]; then
     echo "aucun dépôt suivi ($(registry_file))"

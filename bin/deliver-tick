@@ -60,7 +60,7 @@ fi
 global_max=$((10#$global_max))
 projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
 here=$(main_root 2> /dev/null || true)
-[ -z "$here" ] || here=$(cd "$here" 2> /dev/null && pwd -P || true)
+[ -z "$here" ] || here=$(cd "$here" 2> /dev/null && pwd -P) || here=""
 unset DELIVER_CONFIG DELIVER_LOCAL_CONFIG
 exit_status=0
 work=$(mktemp -d) || { echo "passage annulé : dossier temporaire non créé." >&2; exit 1; }
@@ -177,7 +177,7 @@ drop_items() {
         [ "$item_name" = "$(lowercase "$name")" ] || continue
         [ "$dry_run" -eq 1 ] || rm -f "$(inbox_dir)/$key"
         dropped=$((dropped + 1))
-    done <<< "$(inbox_keys)"
+    done <<< "$(inbox_keys "$(inbox_dir)")"
     [ "$dropped" -eq 0 ] || report "$name : $why, $dropped élément(s) de l'inbox supprimé(s)"
 }
 unknown=$(inbox_keys | while IFS= read -r key; do inbox_parse "$key" | cut -d ' ' -f 1; done | sort -u)
@@ -493,7 +493,7 @@ take_items() {
         fi
         taken+="$key"$'\n'
         columns=$(jq -c --arg number "$number" --arg column "$column" '.[$number] = $column' <<< "$columns")
-    done <<< "$(inbox_keys)"
+    done <<< "$(inbox_keys "$(inbox_dir)")"
     R_ITEMS[i]=$taken
     R_ROUND[i]=$(jq -c 'keys' <<< "$columns")
     R_COLUMNS[i]=$(jq -c --argjson new "$columns" '. + $new' <<< "${R_COLUMNS[i]}")
@@ -706,7 +706,7 @@ has_items() {
         [ -n "$key" ] || continue
         read -r name number <<< "$(inbox_parse "$key")"
         [ "$name" = "$1" ] && return 0
-    done <<< "$(inbox_keys)"
+    done <<< "$(inbox_keys "$(inbox_dir)")"
     return 1
 }
 

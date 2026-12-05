@@ -290,7 +290,10 @@ inbox_parse() {
 inbox_add() {
     local name="$1" number="$2" source="$3" column="${4:-}" dir line
     valid_repo_name "$name" || { echo "dépôt invalide : $name (<owner>/<repo> attendu)" >&2; return 1; }
-    [[ "$number" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$number))" -gt 0 ] || { echo "numéro d'issue invalide : $number (entier positif de 1 à 9 chiffres)" >&2; return 1; }
+    if ! [[ "$number" =~ ^[0-9]{1,9}$ ]] || [ "$((10#$number))" -eq 0 ]; then
+        echo "numéro d'issue invalide : $number (entier positif de 1 à 9 chiffres)" >&2
+        return 1
+    fi
     [[ "$source" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "source invalide : $source (lettres, chiffres, . _ : -)" >&2; return 1; }
     case "$column" in
         *$'\n'*) echo "colonne invalide : saut de ligne" >&2; return 1 ;;

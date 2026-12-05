@@ -14,7 +14,9 @@ usage() {
 
 case "${1:-}" in
     add)
-        [ "$#" -ge 4 ] && [ "$#" -le 5 ] || usage
+        if [ "$#" -lt 4 ] || [ "$#" -gt 5 ]; then
+            usage
+        fi
         inbox_add "$2" "$3" "$4" "${5:-}"
         ;;
     list)
