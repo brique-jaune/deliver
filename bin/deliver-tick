@@ -53,6 +53,11 @@ if ! load_machine_config; then
     exit 1
 fi
 global_max=${AUTO_DELIVER_MAX:-$(machine_get .loop.maxParallel)}
+if ! [[ "$global_max" =~ ^[0-9]+$ ]] || [ "$((10#$global_max))" -lt 1 ]; then
+    echo "passage annulé : AUTO_DELIVER_MAX doit être un entier positif (« $global_max »)." >&2
+    exit 1
+fi
+global_max=$((10#$global_max))
 projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
 here=$(main_root 2> /dev/null || true)
 [ -z "$here" ] || here=$(cd "$here" 2> /dev/null && pwd -P || true)
@@ -78,12 +83,15 @@ act() {
 # ---------------------------------------------------------------------------
 # The repositories: registered (and, in a dry run, the current one), each with
 # its state for this pass: ok, paused, failed (board unreadable), locked (its
-# lock held elsewhere), stopped (sessions' settings unreadable).
+# lock held elsewhere), stopped (sessions' settings unreadable), ignored
+# (registered but not followed: no or an invalid configuration). The sessions
+# of every one of them count toward the global ceiling.
 
 R_PATH=()
 R_NAME=()
 R_CONFIG=()
 R_STATE=()
+R_COMMON=()
 registered=$(registry_lines)
 if [ "$dry_run" -eq 1 ] && [ -n "$here" ] && [ -f "$here/.claude/deliver.json" ] && [ -z "$(registry_name_of "$here")" ]; then
     if name=$(cd "$here" && gh repo view --json nameWithOwner --jq .nameWithOwner 9>&-) && valid_repo_name "$name"; then
@@ -91,43 +99,61 @@ if [ "$dry_run" -eq 1 ] && [ -n "$here" ] && [ -f "$here/.claude/deliver.json" ]
     fi
 fi
 
+add_repo() {
+    R_PATH+=("$1"); R_NAME+=("$2"); R_COMMON+=("$3"); R_CONFIG+=("$4"); R_STATE+=("$5")
+}
+
 followed=" "
+invalid=0
 while IFS=$'\t' read -r path name; do
     [ -n "$path" ] || continue
     if [ ! -d "$path" ]; then
         report "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier"
         continue
     fi
-    [ -f "$path/.claude/deliver.json" ] || continue
-    followed="$followed$(lowercase "$name") "
+    if ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || [ -z "$common" ]; then
+        report "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $name pour l'oublier"
+        continue
+    fi
+    if [ ! -f "$path/.claude/deliver.json" ]; then
+        add_repo "$path" "$name" "$common" "{}" ignored
+        continue
+    fi
     # shellcheck disable=SC2030
     if notice=$(AUTO_DELIVER_ROOT=$path pause_notice 2> /dev/null); then
         report "$name : $notice"
-        R_PATH+=("$path"); R_NAME+=("$name"); R_CONFIG+=("{}"); R_STATE+=(paused)
+        followed="$followed$(lowercase "$name") "
+        add_repo "$path" "$name" "$common" "{}" paused
         continue
     fi
     if ! config=$(repo_config_json "$path" 2> "${TMPDIR:-/tmp}/deliver-tick.$$"); then
-        report "$name ignoré : configuration invalide ($(cat "${TMPDIR:-/tmp}/deliver-tick.$$")), à corriger par /deliver:setup dans $path"
+        echo "$prefix$name ignoré : configuration invalide ($(cat "${TMPDIR:-/tmp}/deliver-tick.$$")), à corriger par /deliver:setup dans $path" >&2
         rm -f "${TMPDIR:-/tmp}/deliver-tick.$$"
-        followed=${followed/ $(lowercase "$name") / }
+        add_repo "$path" "$name" "$common" "{}" ignored
+        invalid=1
+        exit_status=1
         continue
     fi
     rm -f "${TMPDIR:-/tmp}/deliver-tick.$$"
-    R_PATH+=("$path"); R_NAME+=("$name"); R_CONFIG+=("$config"); R_STATE+=(ok)
+    followed="$followed$(lowercase "$name") "
+    add_repo "$path" "$name" "$common" "$config" ok
 done <<< "$registered"
 
-if [ "${#R_PATH[@]}" -eq 0 ]; then
-    report "aucun dépôt suivi : lance /deliver:auto dans un dépôt configuré pour l'inscrire ($(registry_file))."
-    exit 0
-fi
-
+# The number of repositories in one of the states given.
 count_ok() {
-    local i count=0
+    local i state count=0
     for i in "${!R_STATE[@]}"; do
-        [ "${R_STATE[i]}" = ok ] && count=$((count + 1))
+        for state in "$@"; do
+            [ "${R_STATE[i]}" = "$state" ] && count=$((count + 1))
+        done
     done
     echo "$count"
 }
+
+if [ "$(count_ok ok paused)" -eq 0 ] && [ "$invalid" -eq 0 ]; then
+    report "aucun dépôt suivi : lance /deliver:auto dans un dépôt configuré pour l'inscrire ($(registry_file))."
+    exit 0
+fi
 
 # The items of the inbox for a repository that is not followed (or is paused)
 # are dropped, said once per repository.
@@ -152,28 +178,34 @@ for i in "${!R_STATE[@]}"; do
     [ "${R_STATE[i]}" = paused ] && drop_items "${R_NAME[i]}" "dépôt en pause"
 done
 
-[ "$(count_ok)" -gt 0 ] || exit 0
+[ "$(count_ok ok)" -gt 0 ] || exit "$exit_status"
 
 # ---------------------------------------------------------------------------
 # One sweep of the boards, then one read of the sessions of the machine.
 
-pass_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 tracked=""
 for i in "${!R_STATE[@]}"; do
     [ "${R_STATE[i]}" = ok ] || continue
     tracked+=$(jq -c -n --arg path "${R_PATH[i]}" --arg name "${R_NAME[i]}" --argjson config "${R_CONFIG[i]}" '{path: $path, name: $name, config: $config}')$'\n'
 done
-failed=$(collect_boards "$tracked" 9>&-) || true
-while read -r word path; do
-    [ "$word" = failed ] || continue
-    for i in "${!R_PATH[@]}"; do
-        if [ "${R_PATH[i]}" = "$path" ] && [ "${R_STATE[i]}" = ok ]; then
-            R_STATE[i]=failed
-            echo "${prefix}passage annulé pour ${R_NAME[i]} : board illisible, rien n'y est changé." >&2
-            exit_status=1
-        fi
-    done
-done <<< "$failed"
+# The columns this sweep read, kept here: an item's own content is never
+# trusted, whatever its source wrote in it.
+declare -A SEEN=()
+swept=$(collect_boards "$tracked" 9>&-) || true
+while IFS=$'\t' read -r word name number column; do
+    case "$word" in
+        seen) SEEN["$(lowercase "$name")#$number"]=$column ;;
+        failed)
+            for i in "${!R_PATH[@]}"; do
+                if [ "${R_PATH[i]}" = "$name" ] && [ "${R_STATE[i]}" = ok ]; then
+                    R_STATE[i]=failed
+                    echo "${prefix}passage annulé pour ${R_NAME[i]} : board illisible, rien n'y est changé." >&2
+                    exit_status=1
+                fi
+            done
+            ;;
+    esac
+done <<< "$swept"
 
 if ! all_sessions=$(claude agents --json 9>&-) || { [ -n "$all_sessions" ] && ! jq -e 'type == "array"' <<< "$all_sessions" > /dev/null 2>&1; }; then
     echo "passage annulé : « claude agents --json » a échoué ou n'a pas rendu une liste." >&2
@@ -183,12 +215,10 @@ fi
 all_sessions=$(jq -c '[.[] | select(type == "object") | .cwd = (.cwd // "" | if type == "string" then . else "" end) | .name = (.name // "") | .kind = (.kind // "") | .state = (.state // "") | .status = (.status // "")]' <<< "$all_sessions")
 
 # The sessions of each repository (see session_in_repository), directory
-# resolved; a session outside every followed repository counts for none.
+# resolved; a session outside every registered repository counts for none.
 R_SESSIONS=()
-R_COMMON=()
 for i in "${!R_PATH[@]}"; do
     R_SESSIONS+=('[]')
-    R_COMMON+=("$(git -C "${R_PATH[i]}" rev-parse --path-format=absolute --git-common-dir 9>&-)")
 done
 while IFS= read -r session; do
     [ -n "$session" ] || continue
@@ -255,6 +285,13 @@ lock_repo() {
 # Whether the repository was paused meanwhile: then nothing more is done there.
 repo_paused() {
     local i="$1" notice
+    if notice=$(global_pause_notice); then
+        # The machine was paused meanwhile: the pass stops here; what it took
+        # from the inbox comes back at the next one.
+        report "$notice"
+        release_lock
+        exit "$exit_status"
+    fi
     notice=$(pause_notice 2> /dev/null) || return 1
     report "$repo : $notice"
     R_STATE[i]=paused
@@ -434,12 +471,13 @@ take_items() {
         read -r name number <<< "$(inbox_parse "$key")"
         [ "$name" = "$(lowercase "$repo")" ] || continue
         inbox_take "$key" || continue
-        if ! column=$(inbox_column "$(inbox_dir)/processing/$key" "$pass_start"); then
-            if ! column=$(issue_column "$repo" "$number"); then
-                report "$repo#$number : lecture de sa colonne en échec ($SCOPE_HINT), gardée pour le passage suivant"
-                inbox_release "$key"
-                continue
-            fi
+        if [ -n "${SEEN[$name#$number]+x}" ]; then
+            column=${SEEN[$name#$number]}
+            unset "SEEN[$name#$number]"
+        elif ! column=$(issue_column "$repo" "$number"); then
+            report "$repo#$number : lecture de sa colonne en échec ($SCOPE_HINT), gardée pour le passage suivant"
+            inbox_release "$key"
+            continue
         fi
         taken+="$key"$'\n'
         columns=$(jq -c --arg number "$number" --arg column "$column" '.[$number] = $column' <<< "$columns")
@@ -611,8 +649,12 @@ run_queued() {
         return 0
     fi
     if ! lock_repo "$i"; then
-        report "$repo#${number:-?} : verrou du dépôt tenu ailleurs, gardée pour le passage suivant"
-        [ -z "$number" ] || inbox_release "$(inbox_key "$repo" "$number")"
+        if [ -n "$number" ]; then
+            report "$repo#$number : verrou du dépôt tenu ailleurs, gardée pour le passage suivant"
+            inbox_release "$(inbox_key "$repo" "$number")"
+        else
+            report "$repo : mémoire : verrou du dépôt tenu ailleurs, tri reporté au passage suivant"
+        fi
         return 0
     fi
     repo_paused "$i" && return 0
@@ -642,7 +684,34 @@ run_queued() {
     esac
     R_ACTIVE[i]=$((R_ACTIVE[i] + 1))
     global_active=$((global_active + 1))
+    last_turn=$repo
 }
+
+# Whether the inbox holds an item of a repository ($1, lower case).
+has_items() {
+    local key name number
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        read -r name number <<< "$(inbox_parse "$key")"
+        [ "$name" = "$1" ] && return 0
+    done <<< "$(inbox_keys)"
+    return 1
+}
+
+# The turn: the launches start, at each pass, with the repository after the one
+# that launched last, so that none takes every place freed one at a time.
+turn_file="$(deliver_state_dir)/turn"
+last_turn=$(head -n 1 "$turn_file" 2> /dev/null || true)
+order=()
+start=0
+for i in "${!R_NAME[@]}"; do
+    if [ "$(lowercase "${R_NAME[i]}")" = "$(lowercase "$last_turn")" ]; then
+        start=$((i + 1))
+    fi
+done
+for i in "${!R_NAME[@]}"; do
+    order+=($(((start + i) % ${#R_NAME[@]})))
+done
 
 R_ACTIVE=()
 for i in "${!R_PATH[@]}"; do
@@ -655,7 +724,7 @@ for round in 1 2; do
     for i in "${!R_PATH[@]}"; do
         [ "${R_STATE[i]}" = ok ] || continue
         enter_repo "$i"
-        if [ "$round" -eq 2 ] && ! inbox_keys | while IFS= read -r key; do inbox_parse "$key" | cut -d ' ' -f 1; done | grep -q -x -F "$(lowercase "$repo")"; then
+        if [ "$round" -eq 2 ] && ! has_items "$(lowercase "$repo")"; then
             continue
         fi
         if ! lock_repo "$i"; then
@@ -681,7 +750,7 @@ for round in 1 2; do
     progress=1
     while [ "$progress" -eq 1 ]; do
         progress=0
-        for i in "${!R_PATH[@]}"; do
+        for i in "${order[@]}"; do
             [ -n "${R_QUEUE[i]}" ] || continue
             line=$(head -n 1 <<< "${R_QUEUE[i]}")
             R_QUEUE[i]=$(tail -n +2 <<< "${R_QUEUE[i]}")
@@ -729,4 +798,7 @@ if [ "$dry_run" -eq 0 ]; then
     done
 fi
 release_lock
+if [ "$dry_run" -eq 0 ] && [ -n "$last_turn" ]; then
+    printf '%s\n' "$last_turn" > "$turn_file" || true
+fi
 exit "$exit_status"

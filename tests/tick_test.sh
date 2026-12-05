@@ -142,9 +142,10 @@ test_invalid_config_skips_the_repository() {
     config_set 'del(.statuses.done)'
     issues 68
     output=$("$TICK" 2>&1)
-    assert_eq "0" "$?" "code de sortie"
+    assert_eq "1" "$?" "code de sortie"
     assert_contains "$output" "acme/widgets ignoré : configuration invalide (statuses.done" "erreur"
     assert_contains "$output" "à corriger par /deliver:setup dans $SANDBOX/main" "renvoi"
+    assert_not_contains "$output" "aucun dépôt suivi" "dépôt inscrit"
     assert_not_contains "$(stub_log)" "gh api" "board non lu"
     assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
@@ -1703,5 +1704,136 @@ test_invalid_machine_settings_abort_the_pass() {
     assert_contains "$output" "configuration de la machine invalide" "message"
     assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
+
+
+# ---------------------------------------------------------------------------
+# What the review found.
+
+# claude_hook <subcommand> <shell code>: runs the code the first time claude is
+# called with that subcommand (as a signal arriving while the pass runs), then
+# behaves as the stub.
+claude_hook() {
+    mkdir -p "$SANDBOX/hook"
+    ln -sf "$TESTS_DIR/stubs/stub" "$SANDBOX/hook/claude-stub"
+    mkdir -p "$SANDBOX/hook/real"
+    ln -sf "$TESTS_DIR/stubs/stub" "$SANDBOX/hook/real/claude"
+    cat > "$SANDBOX/hook/claude" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "$1" ] && [ ! -e "$SANDBOX/hook/done" ]; then
+    touch "$SANDBOX/hook/done"
+    $2
+fi
+exec "$SANDBOX/hook/real/claude" "\$@"
+EOF
+    chmod +x "$SANDBOX/hook/claude"
+    export PATH="$SANDBOX/hook:$PATH"
+}
+
+test_signal_during_the_pass_is_looked_at_in_the_same_pass() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 Ready)")"
+    stub_output gh.api-graphql "$(jq -c -n '{data: {repository: {issue: {state: "OPEN", projectItems: {nodes: [{project: {number: 7, owner: {login: "acme"}}, fieldValueByName: {name: "Ready"}}]}}}}}')"
+    claude_hook --bg "\"$BIN_DIR/deliver-inbox\" add acme/widgets 70 webhook; \"$BIN_DIR/deliver-inbox\" add acme/widgets 68 webhook"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "issue du balayage"
+    assert_contains "$output" "acme/widgets#70 lancée" "signal reçu pendant le passage"
+    assert_contains "$output" "acme/widgets#68 en cours" "issue lancée au premier tour vue en cours"
+    assert_eq "1" "$(grep -c -- '--remote-control deliver widgets#68 ' "$STUB_LOG")" "68 lancée une seule fois"
+    assert_eq "" "$(find "$XDG_STATE_HOME/deliver/inbox" -type f)" "inbox vide"
+}
+
+test_column_written_by_a_source_is_not_trusted() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page)"
+    stub_output gh.api-graphql "$(jq -c -n '{data: {repository: {issue: {state: "OPEN", projectItems: {nodes: []}}}}}')"
+    claude_hook agents "\"$BIN_DIR/deliver-inbox\" add acme/widgets 99 evil Ready"
+    "$BIN_DIR/deliver-inbox" add acme/widgets 98 evil Ready
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "-f owner=acme -f name=widgets -F number=98" "colonne de 98 relue"
+    assert_contains "$(stub_log)" "-f owner=acme -f name=widgets -F number=99" "colonne de 99 relue"
+    assert_not_contains "$output" "lancée" "rien lancé sur la foi de l'élément"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_turn_moves_from_one_pass_to_the_next() {
+    local output
+    machine_max 1
+    other_repo
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets" "6:Ready:globex/gadgets" "7:Ready:globex/gadgets"
+    output=$("$TICK")
+    assert_contains "$output" "globex/gadgets#5 lancée" "premier passage : premier inscrit"
+    assert_contains "$output" "acme/widgets#68 en attente (plafond)" "premier passage : en attente"
+    board "68:Ready:acme/widgets" "5:In review:globex/gadgets" "6:Ready:globex/gadgets" "7:Ready:globex/gadgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "second passage : l'autre dépôt"
+    assert_contains "$output" "globex/gadgets#6 en attente (plafond)" "second passage : en attente"
+}
+
+test_sessions_of_an_ignored_repository_still_count() {
+    local output
+    machine_max 1
+    other_repo
+    echo '{' > "$SANDBOX/other/.claude/deliver.json"
+    board "68:Ready:acme/widgets"
+    sessions "$(named_session a1 "$SANDBOX/other" "deliver gadgets#5" background busy working)"
+    output=$("$TICK" 2>&1)
+    assert_contains "$output" "globex/gadgets ignoré : configuration invalide" "dépôt ignoré"
+    assert_contains "$output" "acme/widgets#68 en attente (plafond)" "sa session compte"
+}
+
+test_sessions_of_an_unconfigured_repository_still_count() {
+    local output
+    machine_max 1
+    other_repo
+    rm "$SANDBOX/other/.claude/deliver.json"
+    board "68:Ready:acme/widgets"
+    sessions "$(named_session a1 "$SANDBOX/other/.claude/worktrees/deliver-5" "deliver gadgets#5" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 en attente (plafond)" "sa session compte"
+}
+
+test_registered_path_that_is_no_repository_is_reported() {
+    local output
+    mkdir -p "$SANDBOX/plain/.claude" "$XDG_CONFIG_HOME/deliver"
+    cp "$CONFIG" "$SANDBOX/plain/.claude/deliver.json"
+    printf '%s\t%s\n' "$SANDBOX/plain" "globex/plain" >> "$XDG_CONFIG_HOME/deliver/repos"
+    issues 68
+    output=$("$TICK")
+    assert_contains "$output" "globex/plain ignoré : $SANDBOX/plain n'est pas un dépôt Git" "signalé"
+    assert_contains "$output" "acme/widgets#68 lancée" "les autres livrent"
+}
+
+test_machine_paused_during_the_pass_launches_nothing() {
+    local output code=0
+    issues 68
+    claude_hook agents "\"$BIN_DIR/deliver-pause\" on > /dev/null"
+    output=$("$TICK") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$output" "machine en pause" "pause vue"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    [ -f "$XDG_STATE_HOME/deliver/inbox/acme__widgets__68" ] || [ -f "$XDG_STATE_HOME/deliver/inbox/processing/acme__widgets__68" ] || fail "élément perdu"
+}
+
+test_column_names_keep_their_spaces() {
+    local output worktree
+    config_set '.statuses.inProgress = "In  progress"'
+    worktree=$(add_worktree deliver-68)
+    issues "68:In  progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 en cours (session a1)" "colonne reconnue"
+}
+
+test_invalid_ceiling_variable_aborts_the_pass() {
+    local output code=0
+    issues 68
+    output=$(AUTO_DELIVER_MAX=two "$TICK" 2>&1) || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "AUTO_DELIVER_MAX doit être un entier positif" "message"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
 
 run_tests

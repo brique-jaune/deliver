@@ -324,14 +324,6 @@ inbox_done() {
     rm -f "$(inbox_dir)/processing/$1"
 }
 
-# The column an item says it saw at or after $2 (UTC time), from its latest
-# such line; fails when no line read the board since then.
-inbox_column() {
-    local file="$1" since="$2"
-    awk -v since="$since" 'NF >= 3 && $1 >= since { time = $1; $1 = ""; $2 = ""; sub(/^  /, ""); if (time >= best) { best = time; column = $0; found = 1 } }
-        END { if (found) print column; exit !found }' "$file"
-}
-
 # ---------------------------------------------------------------------------
 # Board sweep.
 
@@ -341,9 +333,11 @@ ACTIVE_ROLES='[.statuses.ready, .statuses.inProgress, .statuses.needsHuman, .sta
 # Reads every board the tracked repositories ($1: their lines, from
 # tracked_repos) point to, once per board, and puts in the inbox each open issue
 # of a repository on that board whose column has an active role, plus each issue
-# in the done column that still has a delivery worktree. Prints on stderr one
-# line per board that could not be read, and the path of its repositories on
-# stdout (prefixed "failed "), so that the worker leaves them alone.
+# in the done column that still has a delivery worktree. Prints on stdout one
+# line "seen<TAB><owner>/<repo><TAB><N><TAB><column>" per issue put in the
+# inbox, the only columns the worker trusts without reading the board again,
+# and "failed<TAB><path>" for each repository of a board that could not be read
+# (said on stderr), so that the worker leaves them alone.
 collect_boards() {
     local tracked="$1" boards board repos repo owner number field filter items failed=0 done_column numbers with_worktrees
     [ -n "$tracked" ] || return 0
@@ -358,7 +352,7 @@ collect_boards() {
         filter="is:issue is:open repo:$repos"
         if ! items=$(board_items "$owner" "$number" "$field" "$filter"); then
             echo "lecture du projet $number de $owner en échec ou réponse inattendue ($SCOPE_HINT)" >&2
-            jq -r '.repos[].path | "failed \(.)"' <<< "$board"
+            jq -r '.repos[].path | "failed\t\(.)"' <<< "$board"
             failed=1
             continue
         fi
@@ -368,7 +362,7 @@ collect_boards() {
             | select(\$repo != null and ((\$repo.config | $ACTIVE_ROLES) | index(\$item.status)) != null)
             | \"\(\$repo.name)\t\(.number)\t\(.status)\"" <<< "$items" \
             | while IFS=$'\t' read -r name issue column; do
-                inbox_add "$name" "$issue" sweep "$column"
+                inbox_add "$name" "$issue" sweep "$column" && printf 'seen\t%s\t%s\t%s\n' "$name" "$issue" "$column"
             done
         # The done issues that still have a delivery worktree, for the cleanup.
         while IFS= read -r done_column; do
@@ -393,7 +387,7 @@ collect_boards() {
                 | select($repo != null and $item.status == $column and ($repo.worktrees | index($item.number)) != null)
                 | "\($repo.name)\t\(.number)"' <<< "$items" \
                 | while IFS=$'\t' read -r name issue; do
-                    inbox_add "$name" "$issue" sweep "$done_column"
+                    inbox_add "$name" "$issue" sweep "$done_column" && printf 'seen\t%s\t%s\t%s\n' "$name" "$issue" "$done_column"
                 done
         done <<< "$(jq -r '[.repos[].config.statuses.done] | unique | .[]' <<< "$board")"
     done <<< "$boards"

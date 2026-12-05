@@ -29,11 +29,23 @@ case "${1:-}" in
             echo "$root n'a pas de .claude/deliver.json : $DELIVER_SETUP_HINT" >&2
             exit 1
         fi
-        if [ -n "$(registry_name_of "$root")" ]; then
-            echo "déjà inscrit : $(registry_name_of "$root") ($root)"
+        previous=$(registry_name_of "$root")
+        if [ -z "$previous" ]; then
+            AUTO_DELIVER_ROOT=$root register_here
+            exit
+        fi
+        # The name is read again: a repository renamed or moved to another
+        # owner is no longer found on its board under its former name.
+        if ! name=$(cd "$root" && gh repo view --json nameWithOwner --jq .nameWithOwner) || ! valid_repo_name "$name"; then
+            echo "déjà inscrit : $previous ($root) ; nom actuel illisible ($SCOPE_HINT)" >&2
+            exit 1
+        fi
+        if [ "$name" = "$previous" ]; then
+            echo "déjà inscrit : $name ($root)"
             exit 0
         fi
-        AUTO_DELIVER_ROOT=$root register_here
+        registry_add "$root" "$name"
+        echo "nom mis à jour : $previous → $name ($root)"
         ;;
     remove)
         [ "$#" -le 2 ] || usage

@@ -24,7 +24,16 @@ test_add_is_idempotent() {
     output=$("$REPOS" add)
     assert_eq "déjà inscrit : acme/widgets ($SANDBOX/main)" "$output" "compte rendu"
     assert_eq "1" "$(registry | wc -l)" "une seule ligne"
-    assert_eq "1" "$(grep -c 'gh repo view' "$STUB_LOG")" "nom lu une seule fois"
+}
+
+test_add_updates_a_renamed_repository() {
+    local output
+    stub_repo
+    "$REPOS" add > /dev/null
+    stub_output gh.repo-view acme/gadgets
+    output=$("$REPOS" add)
+    assert_eq "nom mis à jour : acme/widgets → acme/gadgets ($SANDBOX/main)" "$output" "compte rendu"
+    assert_eq "$SANDBOX/main	acme/gadgets" "$(registry)" "registre"
 }
 
 test_add_from_a_worktree_registers_the_main_repository() {
