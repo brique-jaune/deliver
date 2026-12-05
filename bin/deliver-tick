@@ -7,16 +7,24 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 # The worker of the machine: one pass over every repository it follows. The
 # board stays the truth: the inbox only says which issues to look at.
 
+# --overview: the dry run that /deliver:status shows (see deliver-overview).
 dry_run=0
-if [ "${1:-}" = "--dry-run" ]; then
-    dry_run=1
-fi
+overview=0
+case "${1:-}" in
+    --dry-run) dry_run=1 ;;
+    --overview)
+        dry_run=1
+        overview=1
+        ;;
+esac
 prefix=""
-[ "$dry_run" -eq 1 ] && prefix="[essai] "
+[ "$dry_run" -eq 1 ] && [ "$overview" -eq 0 ] && prefix="[essai] "
 
-# The global pause wins over everything, even an invalid configuration.
+# The global pause wins over everything, even an invalid configuration; the
+# overview says it itself, and goes on reading.
 exit_if_machine_paused() {
     local notice
+    [ "$overview" -eq 0 ] || return 0
     if notice=$(global_pause_notice); then
         echo "$prefix$notice"
         exit 0
@@ -35,7 +43,15 @@ if [ -z "${DELIVER_WORKER_LOCKED:-}" ]; then
     lock=$(worker_lock_file)
     mkdir -p "$(dirname "$lock")"
     exec 9> "$lock"
-    if ! flock -n 9; then
+    if [ "$overview" -eq 1 ]; then
+        # The overview waits for a running pass, a while.
+        wait_seconds=${AUTO_DELIVER_OVERVIEW_WAIT:-30}
+        [[ "$wait_seconds" =~ ^[0-9]+$ ]] || wait_seconds=30
+        if ! flock -w "$((10#$wait_seconds))" 9; then
+            echo "passage du worker en cours, pas fini après $((10#$wait_seconds)) s : dépôts non lus, relance dans un instant"
+            exit 0
+        fi
+    elif ! flock -n 9; then
         echo "${prefix}passage déjà en cours"
         exit 0
     fi
@@ -94,7 +110,7 @@ R_CONFIG=()
 R_STATE=()
 R_COMMON=()
 registered=$(registry_lines)
-if [ "$dry_run" -eq 1 ] && [ -n "$here" ] && [ -f "$here/.claude/deliver.json" ] && [ -z "$(registry_name_of "$here")" ]; then
+if [ "$dry_run" -eq 1 ] && [ "$overview" -eq 0 ] && [ -n "$here" ] && [ -f "$here/.claude/deliver.json" ] && [ -z "$(registry_name_of "$here")" ]; then
     if name=$(cd "$here" && gh repo view --json nameWithOwner --jq .nameWithOwner 9>&-) && valid_repo_name "$name" \
         && ! registry_lines | cut -f 2 | tr '[:upper:]' '[:lower:]' | grep -q -x -F "$(lowercase "$name")"; then
         registered=$(printf '%s\n%s\t%s' "$registered" "$here" "$name" | sed '/^$/d')
@@ -160,10 +176,10 @@ count_ok() {
 }
 
 # Said unless a repository was skipped for its invalid configuration, which
-# says what to fix.
+# says what to fix. The overview goes on, to count the sessions.
 if [ "$(count_ok ok paused)" -eq 0 ] && [ "$invalid" -eq 0 ]; then
     report "aucun dépôt suivi : lance /deliver:auto dans un dépôt configuré pour l'inscrire ($(registry_file))."
-    exit 0
+    [ "$overview" -eq 1 ] || exit 0
 fi
 
 # The items of the inbox for a repository that is not followed (or is paused)
@@ -189,7 +205,7 @@ for i in "${!R_STATE[@]}"; do
     [ "${R_STATE[i]}" = paused ] && drop_items "${R_NAME[i]}" "dépôt en pause"
 done
 
-[ "$(count_ok ok)" -gt 0 ] || exit "$exit_status"
+[ "$(count_ok ok)" -gt 0 ] || [ "$overview" -eq 1 ] || exit "$exit_status"
 
 # ---------------------------------------------------------------------------
 # One sweep of the boards, then one read of the sessions of the machine.
@@ -297,7 +313,7 @@ lock_repo() {
 # Whether the repository was paused meanwhile: then nothing more is done there.
 repo_paused() {
     local i="$1" notice
-    if notice=$(global_pause_notice); then
+    if [ "$overview" -eq 0 ] && notice=$(global_pause_notice); then
         # The machine was paused meanwhile: the pass stops here; what it took
         # from the inbox comes back at the next one.
         report "$notice"
@@ -761,6 +777,14 @@ for round in 1 2; do
         R_ACTIVE[i]=$(active_of "$i")
         global_active=$((global_active + R_ACTIVE[i]))
     done
+    if [ "$overview" -eq 1 ] && [ "$round" -eq 1 ]; then
+        report "plafond : $global_active/$global_max"
+        for i in "${!R_PATH[@]}"; do
+            [ "${R_STATE[i]}" = ok ] || continue
+            enter_repo "$i"
+            [ -z "$repo_max" ] || report "$repo : plafond du dépôt ${R_ACTIVE[i]}/$repo_max"
+        done
+    fi
 
     # Launches, in turn between the repositories, smallest number first in each.
     progress=1
