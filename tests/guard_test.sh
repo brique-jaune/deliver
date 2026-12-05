@@ -101,6 +101,18 @@ test_machine_pause_is_left_to_the_human() {
     done
 }
 
+test_global_stop_is_left_to_the_human() {
+    local worktree command
+    worktree=$(delivery_worktree)
+    for command in "deliver-stop --all" "cd . && deliver-stop --all" "/opt/deliver/bin/deliver-stop --all" "bash bin/deliver-stop --all 2>&1"; do
+        assert_blocked "$worktree" "$command" "arrêter toute la machine revient à l'humain (/deliver:auto stop --all)."
+    done
+    for command in "deliver-stop" "deliver-stop --check" "git add bin/deliver-stop tests/stop_all_test.sh" "grep -n -- --all bin/deliver-stop" \
+        "bash tests/stop_all_test.sh"; do
+        assert_allowed "$worktree" "$command"
+    done
+}
+
 test_unregistering_a_repository_is_left_to_the_human() {
     local worktree command
     worktree=$(delivery_worktree)

@@ -24,7 +24,16 @@ test_on_puts_the_pause_with_its_time() {
     [[ "$(cat "$(global_pause_path)")" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "heure UTC attendue, obtenu « $(cat "$(global_pause_path)") »"
     assert_contains "$output" "machine en pause ($(global_pause_path))" "pause annoncée"
     assert_contains "$output" "/deliver:auto resume" "reprise indiquée"
+    assert_contains "$output" "pour les couper toutes, /deliver:auto stop --all" "arrêt global indiqué"
     assert_eq "" "$(stub_log)" "ni gh ni claude"
+}
+
+test_on_says_why_the_pause_cannot_be_put() {
+    local output code=0
+    printf 'pas un dossier\n' > "$XDG_STATE_HOME"
+    output=$("$PAUSE" on 2>&1) || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_eq "pause de la machine non posée : dossier $XDG_STATE_HOME/deliver non créé." "$output" "message"
 }
 
 test_on_twice_keeps_the_time() {

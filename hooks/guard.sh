@@ -45,6 +45,9 @@ fi
 if matches "\bdeliver-pause\s+['\"]?(on|off)['\"]?(?=\s|$|[;&|)])|\brm\b$segment\bdeliver/+paused\b"; then
     block "mettre en pause ou reprendre la machine revient à l'humain (/deliver:auto pause, /deliver:auto resume)."
 fi
+if matches "\bdeliver-stop\b$segment\s--all$end"; then
+    block "arrêter toute la machine revient à l'humain (/deliver:auto stop --all)."
+fi
 # The repositories the machine follows.
 if matches "\bdeliver-repos\s+['\"]?remove['\"]?(?=\s|$|[;&|)])"; then
     block "désinscrire un dépôt de la machine revient à l'humain (deliver-repos remove)."
