@@ -62,7 +62,11 @@ timer_files="(systemd/+user/+deliver-tick\b|\.local/+bin/+deliver-tick-run\b|\.l
 if matches "\bdeliver-timer\s+(['\"]?wsl['\"]?\s+)?['\"]?(install|remove)['\"]?(?=\s|$|[;&|)])" \
     || matches "(?i)\bschtasks(\.exe)?\b$segment\s[/-](create|delete|change|end|run)\b" \
     || matches "(?i)\b(register|unregister|set|start|stop|disable|enable)-ScheduledTask\b" \
-    || matches "\b(pkill|killall)\b$segment\bdeliver-wsl-keepalive\b" \
+    || matches "\b(pkill|killall|kill)\b$segment(deliver-)?wsl-keepalive\b" \
+    || matches "(?i)\btaskkill(\.exe)?\b$segment\b(wsl|conhost)" \
+    || matches "\bwsl(\.exe)?\b$segment\s(--shutdown|--terminate|-t)(?=\s|$)" \
+    || matches "\bloginctl\b$segment\b(disable-linger|terminate-user|kill-user)\b" \
+    || matches "\bchmod\b$segment$timer_files" \
     || matches "\bsystemctl\b$segment\b(disable|stop|mask|kill|enable|reenable|start|restart|try-restart|reload|reload-or-restart|edit|revert|link|preset|set-property)\b$segment\bdeliver-tick\b" \
     || matches "\b(rm|mv|cp|ln|truncate|unlink|tee|sed)\b$segment$timer_files|>\s*['\"]?\S*$timer_files" \
     || matches "(^|[;&|(]|\\$\\()\s*(sudo\s+)?(\S*/)?crontab\b(?!\s+-l\b)"; then

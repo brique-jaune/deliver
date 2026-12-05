@@ -20,6 +20,8 @@ timer_home() {
     fake_windows
     UNITS="$HOME/.config/systemd/user"
     KEEPALIVE="$HOME/.local/bin/deliver-wsl-keepalive"
+    TASK="deliver-wsl-Ubuntu-$(id -un)"
+    export AUTO_DELIVER_KEEPALIVE_WAIT=0
     LOG="$XDG_STATE_HOME/deliver/tick.log"
     LAUNCHER="$HOME/.local/bin/deliver-tick-run"
 }
@@ -91,7 +93,12 @@ fake_windows() {
     printf '#!/usr/bin/env bash\nprintf "PC\\\\jdoe\\r\\n"\n' > "$SANDBOX/fakebin/whoami.exe"
     cat > "$SANDBOX/fakebin/wslpath" <<'SCRIPT'
 #!/usr/bin/env bash
-[ "$1" = -w ] && echo "WIN:$2"
+[ -z "${WSLPATH_FAIL:-}" ] || exit 1
+if [ "$1" = -w ] && [ "$2" = / ]; then
+    printf '\\\\wsl.localhost\\Ubuntu\\\n'
+elif [ "$1" = -w ]; then
+    echo "WIN:$2"
+fi
 SCRIPT
     cat > "$SANDBOX/fakebin/schtasks.exe" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -918,7 +925,9 @@ test_install_cron_does_not_touch_linger() {
     assert_not_contains "$(stub_log)" "enable-linger" "cron ne dépend pas de systemd --user"
 }
 
-test_status_without_linger_asks_for_a_reinstall() {
+# Said but not a code 3: a reinstall cannot turn linger on without the right to,
+# and /deliver:auto would offer it again at each start.
+test_status_without_linger_says_how_to_turn_it_on() {
     local output status
     timer_home
     systemd_available
@@ -927,9 +936,9 @@ test_status_without_linger_asks_for_a_reinstall() {
     stub_output loginctl no
     output=$("$TIMER" status)
     status=$?
-    assert_eq "3" "$status" "code de sortie"
-    assert_contains "$output" "linger" "cause"
+    assert_eq "0" "$status" "code de sortie"
     assert_contains "$output" "redémarrage" "conséquence"
+    assert_contains "$output" "sudo loginctl enable-linger $(id -un)" "commande à lancer"
 }
 
 test_remove_says_linger_stays() {
@@ -967,16 +976,19 @@ test_wsl_install_creates_a_logon_task() {
     local output xml
     timer_home
     on_wsl_ubuntu
-    stub_exit pgrep 1
+    stub_exit pgrep.1 1
+    stub_exit pgrep 0
     output=$("$TIMER" wsl install)
     assert_eq "0" "$?" "code de sortie"
-    [ -f "$TASKS_DIR/deliver-wsl-Ubuntu" ] || fail "tâche absente"
+    [ -f "$TASKS_DIR/$TASK" ] || fail "tâche absente : $(ls "$TASKS_DIR")"
     [ -x "$KEEPALIVE" ] || fail "script de maintien absent"
-    assert_contains "$(stub_log)" "schtasks.exe /Create /TN deliver-wsl-Ubuntu /XML WIN:" "création par XML"
+    assert_contains "$(cat "$KEEPALIVE")" "exec -a deliver-wsl-keepalive sleep infinity" "un seul processus, reconnaissable"
+    assert_contains "$(stub_log)" "schtasks.exe /Create /TN $TASK /XML WIN:" "création par XML"
     assert_contains "$(stub_log)" "/F" "remplace une tâche du même nom"
-    assert_contains "$(stub_log)" "schtasks.exe /Run /TN deliver-wsl-Ubuntu" "lancée tout de suite"
-    [ "$(head -c 2 "$TASKS_DIR/deliver-wsl-Ubuntu" | od -An -tx1 | tr -d ' ')" = "fffe" ] || fail "XML sans BOM UTF-16"
-    xml=$(task_xml deliver-wsl-Ubuntu)
+    assert_contains "$(stub_log)" "schtasks.exe /Run /TN $TASK" "lancée tout de suite"
+    assert_contains "$(stub_log)" "pgrep -u $(id -un) -x -f deliver-wsl-keepalive infinity" "maintien cherché par sa ligne de commande entière"
+    [ "$(head -c 2 "$TASKS_DIR/$TASK" | od -An -tx1 | tr -d ' ')" = "fffe" ] || fail "XML sans BOM UTF-16"
+    xml=$(task_xml "$TASK")
     assert_contains "$xml" "<LogonTrigger>" "à l'ouverture de session"
     assert_contains "$xml" "<UserId>PC\\jdoe</UserId>" "compte Windows de l'utilisateur"
     assert_contains "$xml" "<LogonType>InteractiveToken</LogonType>" "sans mot de passe stocké"
@@ -985,7 +997,8 @@ test_wsl_install_creates_a_logon_task() {
     assert_contains "$xml" "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" "gardée sur batterie"
     assert_contains "$xml" "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" "une seule instance"
     assert_contains "$xml" "<Command>conhost.exe</Command>" "sans fenêtre"
-    assert_contains "$xml" "--headless wsl.exe -d &quot;Ubuntu&quot; --exec &quot;$KEEPALIVE&quot;" "distribution et script"
+    assert_contains "$xml" "--headless wsl.exe -d &quot;Ubuntu&quot; -u &quot;$(id -un)&quot; --exec &quot;$KEEPALIVE&quot;" "distribution, utilisateur et script"
+    assert_contains "$output" "en marche" "maintien constaté"
     assert_contains "$output" "ouverture de ta session Windows" "compte rendu"
     assert_contains "$output" "deliver-timer wsl remove" "retrait"
     unset WSL_DISTRO_NAME
@@ -998,7 +1011,6 @@ test_wsl_install_does_not_start_a_second_keepalive() {
     "$TIMER" wsl install > /dev/null
     assert_eq "0" "$?" "code de sortie"
     assert_not_contains "$(stub_log)" "schtasks.exe /Run" "maintien déjà en marche"
-    assert_contains "$(stub_log)" "pgrep -f $KEEPALIVE" "maintien cherché par son script"
     unset WSL_DISTRO_NAME
 }
 
@@ -1008,8 +1020,8 @@ test_wsl_install_escapes_the_distribution() {
     stub_exit pgrep 1
     "$TIMER" wsl install > /dev/null
     unset WSL_DISTRO_NAME
-    [ -f "$TASKS_DIR/deliver-wsl-Debian---Co" ] || fail "nom de tâche sans caractère spécial : $(ls "$TASKS_DIR")"
-    assert_contains "$(task_xml deliver-wsl-Debian---Co)" "-d &quot;Debian &amp; Co&quot;" "XML échappé"
+    [ -f "$TASKS_DIR/deliver-wsl-Debian---Co-$(id -un)" ] || fail "nom de tâche sans caractère spécial : $(ls "$TASKS_DIR")"
+    assert_contains "$(task_xml "deliver-wsl-Debian---Co-$(id -un)")" "-d &quot;Debian &amp; Co&quot;" "XML échappé"
 }
 
 test_wsl_install_failure_leaves_nothing() {
@@ -1030,10 +1042,65 @@ test_wsl_install_needs_the_distribution_name() {
     local output
     timer_home
     echo "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@host)" > "$AUTO_DELIVER_PROC_VERSION"
+    export WSLPATH_FAIL=1
     output=$("$TIMER" wsl install 2>&1)
     assert_eq "1" "$?" "code de sortie"
+    unset WSLPATH_FAIL
     assert_contains "$output" "WSL_DISTRO_NAME" "piste"
     assert_not_contains "$(stub_log)" "/Create" "rien créé"
+}
+
+# The timer's sessions, sudo and ssh lose WSL_DISTRO_NAME: the Windows path of
+# / still names the distribution.
+test_wsl_without_the_distribution_variable() {
+    local output status
+    timer_home
+    systemd_available
+    echo "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@host)" > "$AUTO_DELIVER_PROC_VERSION"
+    stub_exit pgrep 0
+    "$TIMER" wsl install > /dev/null
+    assert_eq "0" "$?" "installé"
+    [ -f "$TASKS_DIR/$TASK" ] || fail "tâche nommée par wslpath : $(ls "$TASKS_DIR")"
+    assert_contains "$(task_xml "$TASK")" "-d &quot;Ubuntu&quot;" "distribution"
+    output=$("$TIMER" wsl status)
+    status=$?
+    assert_eq "0" "$status" "maintien vu"
+    "$TIMER" install > /dev/null
+    output=$("$TIMER" remove)
+    assert_eq "0" "$?" "code de sortie du retrait"
+    [ -e "$TASKS_DIR/$TASK" ] && fail "tâche gardée par le retrait du timer"
+    assert_contains "$output" "maintien" "compte rendu"
+}
+
+test_wsl_install_says_when_the_keepalive_does_not_start() {
+    local output
+    timer_home
+    on_wsl_ubuntu
+    stub_exit pgrep 1
+    output=$("$TIMER" wsl install)
+    assert_eq "3" "$?" "code de sortie"
+    unset WSL_DISTRO_NAME
+    assert_contains "$output" "ne tourne pas" "message"
+    assert_not_contains "$output" "en marche" "pas de succès annoncé"
+    [ -f "$TASKS_DIR/$TASK" ] || fail "tâche retirée"
+}
+
+test_wsl_reinstall_restarts_a_stopped_keepalive() {
+    timer_home
+    on_wsl_ubuntu
+    stub_exit pgrep 1
+    "$TIMER" wsl install > /dev/null
+    "$TIMER" wsl install > /dev/null
+    unset WSL_DISTRO_NAME
+    assert_eq "2" "$(grep -c "schtasks.exe /Run /TN $TASK" "$STUB_LOG")" "relancée à chaque installation"
+}
+
+test_wsl_unknown_subcommand() {
+    timer_home
+    on_wsl_ubuntu
+    "$TIMER" wsl start > /dev/null 2>&1
+    assert_eq "2" "$?" "code de sortie"
+    unset WSL_DISTRO_NAME
 }
 
 test_wsl_status() {
@@ -1054,7 +1121,7 @@ test_wsl_status() {
     output=$("$TIMER" wsl status)
     status=$?
     assert_eq "0" "$status" "maintien en marche"
-    assert_contains "$output" "deliver-wsl-Ubuntu" "tâche nommée"
+    assert_contains "$output" "$TASK" "tâche nommée"
     unset WSL_DISTRO_NAME
 }
 
@@ -1066,9 +1133,9 @@ test_wsl_remove() {
     "$TIMER" wsl install > /dev/null
     output=$("$TIMER" wsl remove)
     assert_eq "0" "$?" "code de sortie"
-    [ -e "$TASKS_DIR/deliver-wsl-Ubuntu" ] && fail "tâche gardée"
+    [ -e "$TASKS_DIR/$TASK" ] && fail "tâche gardée"
     [ -e "$KEEPALIVE" ] && fail "script gardé"
-    assert_contains "$(stub_log)" "pkill -f $KEEPALIVE" "maintien arrêté"
+    assert_contains "$(stub_log)" "pkill -u $(id -un) -x -f deliver-wsl-keepalive infinity" "maintien arrêté, lui seul"
     assert_contains "$output" "retiré" "compte rendu"
     output=$("$TIMER" wsl remove)
     assert_eq "0" "$?" "rien à retirer"
@@ -1100,9 +1167,40 @@ test_remove_timer_also_removes_the_wsl_keepalive() {
     "$TIMER" wsl install > /dev/null
     output=$("$TIMER" remove)
     assert_eq "0" "$?" "code de sortie"
-    [ -e "$TASKS_DIR/deliver-wsl-Ubuntu" ] && fail "tâche Windows gardée"
+    [ -e "$TASKS_DIR/$TASK" ] && fail "tâche Windows gardée"
     assert_contains "$output" "maintien" "compte rendu"
     unset WSL_DISTRO_NAME
+}
+
+test_remove_timer_when_the_keepalive_cannot_go() {
+    local output
+    timer_home
+    systemd_available
+    on_wsl_ubuntu
+    stub_exit pgrep 0
+    "$TIMER" install > /dev/null
+    "$TIMER" wsl install > /dev/null
+    export SCHTASKS_FAIL=/Delete
+    output=$("$TIMER" remove 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    unset SCHTASKS_FAIL WSL_DISTRO_NAME
+    assert_contains "$output" "timer systemd retiré" "timer retiré quand même"
+    assert_contains "$output" "Planificateur de tâches" "piste pour la tâche"
+    [ -f "$TASKS_DIR/$TASK" ] || fail "tâche absente du faux"
+}
+
+test_status_without_timer_reports_a_keepalive_left_alone() {
+    local output status
+    timer_home
+    no_systemd
+    on_wsl_ubuntu
+    stub_exit pgrep 0
+    "$TIMER" wsl install > /dev/null
+    output=$("$TIMER" status)
+    status=$?
+    unset WSL_DISTRO_NAME
+    assert_eq "1" "$status" "aucun timer"
+    assert_contains "$output" "ne sert plus" "maintien signalé"
 }
 
 test_status_on_wsl_reports_the_keepalive() {

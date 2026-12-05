@@ -10,7 +10,7 @@
 ## Ce qui change
 
 - `deliver-timer install` (mode `systemd`) active le linger s'il manque (`loginctl enable-linger <utilisateur> --no-ask-password`, sans invite) ; un refus est dit, avec la commande `sudo` à lancer. Le retrait du timer ne le désactive pas (d'autres services peuvent en dépendre), ce que la sortie dit.
-- Nouvelle sous-commande `deliver-timer wsl [status | install | remove]`, seulement sous WSL (code 78 ailleurs) : une tâche planifiée Windows de l'utilisateur, `deliver-wsl-<distribution>`, déclenchée à l'ouverture de sa session Windows, qui lance sans fenêtre `wsl.exe -d <distribution> --exec ~/.local/bin/deliver-wsl-keepalive` (un script qui dort sans fin). Tant qu'il tourne, l'instance reste allumée, donc le timer aussi.
+- Nouvelle sous-commande `deliver-timer wsl [status | install | remove]`, seulement sous WSL (code 78 ailleurs) : une tâche planifiée Windows de l'utilisateur, `deliver-wsl-<distribution>-<utilisateur>`, déclenchée à l'ouverture de sa session Windows, qui lance sans fenêtre `wsl.exe -d <distribution> -u <utilisateur> --exec ~/.local/bin/deliver-wsl-keepalive` (un script qui dort sans fin). Tant qu'il tourne, l'instance reste allumée, donc le timer aussi.
   - `install` : écrit le script, crée la tâche par `schtasks.exe /Create /XML` (XML en UTF-16 : déclencheur à l'ouverture de session de l'utilisateur, aucune limite de durée, sur batterie aussi, redémarrage en cas d'échec, une seule instance), puis la lance tout de suite si le script ne tourne pas déjà.
   - `status` : 0 tâche présente et script en marche, 3 tâche présente mais script arrêté, 1 aucune tâche.
   - `remove` : supprime la tâche, arrête le script, retire le fichier.
