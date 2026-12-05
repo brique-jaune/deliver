@@ -30,7 +30,7 @@ case "${1:-}" in
         if load_config 2> /dev/null; then
             ready=$STATUS_READY
         fi
-        echo "pause retirée ($file) : le prochain passage de la boucle reprend le tri. Les issues en « $ready » partent alors, et une PR en revue qui a un conflit ou un nouveau commentaire relance sa retouche. Les issues coupées restent où l'arrêt les a mises : remets-les en « $ready » dans le projet pour les relancer. Relance /deliver:auto si la boucle ne tourne plus."
+        echo "pause retirée ($file) : le prochain passage de la boucle reprend le tri. Les issues en « $ready » partent alors, et une PR en revue qui a un conflit ou un nouveau commentaire relance sa retouche. Les issues coupées ou mises en attente restent où l'arrêt les a mises : remets-les en « $ready » dans le projet pour les relancer. Relance /deliver:auto si la boucle ne tourne plus."
         exit 0
         ;;
     "") ;;
@@ -205,12 +205,14 @@ fi
 # 4. A delivery left without any session (dead session) would be relaunched by
 # the first pass after the pause is lifted: hand it back as well. Only when the
 # sessions are known for sure: a pass still running may have relaunched it.
-if [ -n "$issues" ] && [ "$complete" -eq 0 ]; then
-    echo "livraisons sans session non rendues à l'humain, faute d'une liste sûre des sessions : relance deliver-stop."
-elif [ -n "$issues" ]; then
+if [ -n "$issues" ]; then
     for number in $(jq -r --arg progress "$STATUS_IN_PROGRESS" '[.[] | select(.status == $progress) | .number] | unique | .[]' <<< "$issues"); do
         [[ "$owned" == *" $number "* ]] && continue
         [ -d "${worktrees_prefix}$number" ] || continue
+        if [ "$complete" -eq 0 ]; then
+            echo "#$number : sans session vue, laissée en « $STATUS_IN_PROGRESS » faute d'une liste sûre des sessions : relance deliver-stop, sinon la levée de la pause la relancera seule"
+            continue
+        fi
         hand_back "$number" "#$number : sans session" 1 1
     done
 fi
@@ -235,5 +237,5 @@ while read -r worktree; do
     echo "en place : $(basename "$worktree"), branche $branch${pr:+, PR #$pr}"
 done <<< "$worktrees"
 [ "$prs_ok" -eq 1 ] || echo "PR ouvertes non lues (gh pr list en échec) : elles restent ouvertes."
-echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées en « ${STATUS_READY:-ready} »."
+echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées ou mises en attente en « ${STATUS_READY:-ready} »."
 exit "$failed"

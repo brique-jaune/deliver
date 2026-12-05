@@ -276,7 +276,20 @@ test_unfinished_sweep_hands_back_no_delivery_without_session() {
     assert_eq "1" "$code" "code de sortie"
     assert_not_contains "$(stub_log)" "gh project item-edit" "colonne gardée"
     assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
-    assert_contains "$output" "livraisons sans session non rendues" "compte rendu"
+    assert_contains "$output" "#68 : sans session vue, laissée en « In progress » faute d'une liste sûre des sessions" "compte rendu"
+}
+
+test_unfinished_sweep_says_nothing_without_such_delivery() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress" "69:In progress"
+    sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
+    exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
+    flock -n 8
+    output=$(AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&-) || true
+    exec 8>&-
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "session rendue"
+    assert_not_contains "$output" "sans session" "aucune livraison sans session annoncée"
 }
 
 test_failed_second_read_hands_back_no_delivery_without_session() {
@@ -287,8 +300,9 @@ test_failed_second_read_hands_back_no_delivery_without_session() {
     stub_exit claude.agents.2 1
     output=$("$STOP") || code=$?
     assert_eq "1" "$code" "code de sortie"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "colonne gardée"
     assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
-    assert_contains "$output" "livraisons sans session non rendues" "compte rendu"
+    assert_contains "$output" "#68 : sans session vue, laissée en « In progress »" "compte rendu"
 }
 
 test_busy_session_of_an_issue_off_the_board() {
