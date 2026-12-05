@@ -11,6 +11,7 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 usage() {
     cat >&2 <<'EOF'
 usage : deliver-timer check | install [--systemd | --cron] | remove | status
+        deliver-timer wsl [status | install | remove]
 EOF
     exit 2
 }
@@ -31,6 +32,8 @@ plugin_root=$(cd "$DELIVER_BIN/.." && pwd -P)
 wsl_interop=${AUTO_DELIVER_WSL_INTEROP:-/proc/sys/fs/binfmt_misc/WSLInterop}
 proc_version=${AUTO_DELIVER_PROC_VERSION:-/proc/version}
 cron_tag="# deliver-tick"
+keepalive="$HOME/.local/bin/deliver-wsl-keepalive"
+user_name=$(id -un)
 
 systemd_ok() {
     command -v systemctl > /dev/null 2>&1 && systemctl show-environment --user > /dev/null 2>&1
@@ -82,18 +85,37 @@ mode_unavailable() {
     no_timer
 }
 
+# Without linger, the user's systemd starts only with their first login and
+# stops with their last one, even when something else keeps the WSL instance
+# up: after a restart, the timer would wait for a login.
+linger_off() {
+    command -v loginctl > /dev/null 2>&1 || return 1
+    [ "$(loginctl show-user "$user_name" -p Linger --value 2> /dev/null || true)" != yes ]
+}
+
+wsl_warning() {
+    on_wsl || return 0
+    keepalive_state > /dev/null 2>&1 && return 0
+    echo "attention : sous WSL, le timer ne tourne que tant que l'instance WSL est allumée ; elle s'éteint environ une minute après la fermeture du dernier terminal qui l'utilise, et rien ne la rallume après un redémarrage. Pour la garder allumée sans terminal ouvert : deliver-timer wsl install (une tâche planifiée Windows, à l'ouverture de ta session Windows)."
+}
+
 warnings() {
-    local mode="$1" linger
-    if on_wsl; then
-        echo "attention : sous WSL, le timer ne tourne que tant que l'instance WSL est allumée ; elle s'éteint environ une minute après la fermeture du dernier terminal qui l'utilise. Garde un terminal WSL ouvert pour que la boucle continue."
+    local mode="$1"
+    wsl_warning
+    if [ "$mode" = systemd ] && linger_off; then
+        echo "attention : sans « linger », systemd ne démarre le timer qu'à ta connexion et l'arrête à ta déconnexion ; l'installation l'active (loginctl enable-linger $user_name)."
     fi
-    # Without linger, the user's systemd stops with their last login session,
-    # even when something else keeps the WSL instance up.
-    if [ "$mode" = systemd ] && command -v loginctl > /dev/null 2>&1; then
-        linger=$(loginctl show-user "$(id -un)" -p Linger --value 2> /dev/null || true)
-        if [ "$linger" != yes ]; then
-            echo "attention : sans « linger », systemd arrête le timer à ta déconnexion ; pour qu'il tourne sans session ouverte : loginctl enable-linger $(id -un)"
-        fi
+}
+
+# Turned on at the installation, without a password prompt: polkit lets a user
+# set their own linger from an active session; elsewhere it takes root.
+enable_linger() {
+    local output
+    linger_off || return 0
+    if output=$(loginctl enable-linger "$user_name" --no-ask-password 2>&1); then
+        echo "linger activé pour $user_name : systemd --user démarre avec la machine, sans connexion, et le timer avec lui."
+    else
+        echo "attention : linger non activé${output:+ ($output)} : sans lui, le timer attend ta connexion après un redémarrage. Lance : sudo loginctl enable-linger $user_name"
     fi
 }
 
@@ -500,26 +522,40 @@ install_timer() {
     mkdir -p "$(dirname "$launcher")"
     install -m 755 "$(launcher_source)" "$launcher"
     "install_$mode" "$interval" "$path" "$plugin"
-    warnings "$mode"
+    [ "$mode" != systemd ] || enable_linger
+    wsl_warning
     environment_warnings
 }
 
 remove_timer() {
-    local removed=() status=0
-    remove_systemd_timer && removed+=(systemd)
+    local removed=() status=0 kept=0 keepalive_removed=0 linger_note=""
+    if remove_systemd_timer; then
+        removed+=(systemd)
+        linger_off || linger_note="linger reste activé pour $user_name (d'autres services peuvent en dépendre) ; pour l'enlever : loginctl disable-linger $user_name"
+    fi
     write_crontab > /dev/null || status=$?
     case "$status" in
         0) removed+=(cron) ;;
         2) echo "deliver-timer : la ligne cron de la machine n'a pas pu être retirée : retire-la à la main (crontab -e)." >&2 ;;
     esac
     remove_launcher
-    if [ "${#removed[@]}" -eq 0 ]; then
-        [ "$status" -ne 2 ] || exit 1
-        echo "aucun timer système pour la machine."
-        return
+    # The keepalive of the WSL instance serves only the timer: it goes with it.
+    if on_wsl && keepalive_installed; then
+        if remove_keepalive; then
+            keepalive_removed=1
+        else
+            kept=1
+        fi
     fi
-    echo "timer ${removed[*]} retiré : plus aucun passage automatique sur la machine. Les sessions en cours continuent."
-    [ "$status" -ne 2 ] || exit 1
+    if [ "${#removed[@]}" -eq 0 ]; then
+        # An unreadable crontab may still hold the line: never say there is none.
+        [ "$status" -eq 2 ] || echo "aucun timer système pour la machine."
+    else
+        echo "timer ${removed[*]} retiré : plus aucun passage automatique sur la machine. Les sessions en cours continuent."
+    fi
+    [ "$keepalive_removed" -eq 0 ] || echo "maintien de l'instance WSL retiré avec lui (tâche Windows $(task_name))."
+    [ -z "$linger_note" ] || echo "$linger_note"
+    [ "$status" -ne 2 ] && [ "$kept" -eq 0 ] || exit 1
 }
 
 # Code 0: the machine's timer runs at the interval of the machine settings, with
@@ -556,6 +592,10 @@ status_timer() {
             running=1
         fi
         echo "comptes rendus : journalctl --user -u $service_unit"
+        # Said, not a code 3: a reinstall cannot turn it on without the right to.
+        if linger_off; then
+            echo "attention : sans « linger », le timer attend ta connexion après un redémarrage, et s'arrête à ta déconnexion. Pour qu'il reparte seul : loginctl enable-linger $user_name (si c'est refusé : sudo loginctl enable-linger $user_name)."
+        fi
     elif systemd_installed; then
         found=1
         if [ -f "$timer_file" ]; then
@@ -582,9 +622,242 @@ status_timer() {
     fi
     if [ "$found" -eq 0 ]; then
         echo "aucun timer système pour la machine."
+        # A keepalive left without a timer keeps the instance up for nothing.
+        if on_wsl && keepalive_installed; then
+            keepalive_state || true
+            echo "sans timer, ce maintien ne sert plus : deliver-timer remove le retire."
+        fi
         exit 1
     fi
+    # Under WSL, said but apart: the keepalive needs its own agreement.
+    if on_wsl; then
+        keepalive_state || true
+    fi
     [ "$running" -eq 1 ] || exit 3
+}
+
+# The keepalive of the WSL instance: systemd's services do not keep it up, and
+# it stops about a minute after its last terminal. A task of the user's Windows
+# account, started at their Windows logon, runs a script of the distribution
+# that sleeps for ever through wsl.exe: as long as it runs, the instance (and so
+# the timer) stays up. Without a window: conhost --headless.
+
+windows_tool() {
+    local name="$1" path
+    if path=$(command -v "$name" 2> /dev/null); then
+        echo "$path"
+    elif [ -x "/mnt/c/Windows/System32/$name" ]; then
+        echo "/mnt/c/Windows/System32/$name"
+    else
+        echo "deliver-timer : $name introuvable (interopérabilité de WSL avec Windows désactivée ?) : rien n'est changé dans Windows." >&2
+        return 1
+    fi
+}
+
+# The distribution: WSL_DISTRO_NAME, lost through sudo, ssh or a service that
+# systemd starts (the timer's sessions); otherwise the last part of the Windows
+# path of / (\\wsl.localhost\<name>\, or \\wsl$\<name>\).
+distro_name() {
+    local root
+    if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+        echo "$WSL_DISTRO_NAME"
+        return
+    fi
+    root=$(wslpath -w / 2> /dev/null | tr -d '\r') || return 1
+    case "$root" in
+        "\\\\"*) ;;
+        *) return 1 ;;
+    esac
+    root=${root%\\}
+    root=${root##*\\}
+    [ -n "$root" ] || return 1
+    echo "$root"
+}
+
+# One task per distribution and Linux user, named with what Task Scheduler
+# accepts: two users of one distribution never replace each other's.
+task_name() {
+    local name
+    name="$(distro_name || true)-$user_name"
+    echo "deliver-wsl-${name//[^A-Za-z0-9._-]/-}"
+}
+
+# By sed: in ${value//…/…}, bash 5.2 reads & in the replacement as the match.
+xml_escaped() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+# The keepalive renames itself (exec -a): its whole command line is matched,
+# never a file that an editor or a pager has open.
+keepalive_process="deliver-wsl-keepalive infinity"
+
+keepalive_running() {
+    pgrep -u "$user_name" -x -f "$keepalive_process" > /dev/null 2>&1
+}
+
+# Waits for the keepalive that the task has just started.
+keepalive_started() {
+    local left=${AUTO_DELIVER_KEEPALIVE_WAIT:-15}
+    until keepalive_running; do
+        [ "$left" -gt 0 ] || return 1
+        sleep 1
+        left=$((left - 1))
+    done
+}
+
+keepalive_installed() {
+    local schtasks
+    distro_name > /dev/null || return 1
+    schtasks=$(windows_tool schtasks.exe 2> /dev/null) || return 1
+    "$schtasks" /Query /TN "$(task_name)" > /dev/null 2>&1
+}
+
+# Code 0: the task is there and the keepalive runs; 3: the task is there, the
+# keepalive does not run; 1: no task.
+keepalive_state() {
+    if ! keepalive_installed; then
+        echo "maintien de l'instance WSL : aucun ; le timer s'arrête avec l'instance, environ une minute après le dernier terminal. Pour la garder allumée : deliver-timer wsl install."
+        return 1
+    fi
+    if ! keepalive_running; then
+        echo "maintien de l'instance WSL : tâche Windows $(task_name) installée, mais le maintien ne tourne pas ; il repart à la prochaine ouverture de ta session Windows, ou tout de suite par deliver-timer wsl install."
+        return 3
+    fi
+    echo "maintien de l'instance WSL : tâche Windows $(task_name), lancée à l'ouverture de ta session Windows, en marche."
+}
+
+task_xml() {
+    local user="$1" distro="$2"
+    cat <<XML
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Écrit par deliver-timer : garde l'instance WSL $(xml_escaped "$distro") allumée pour le timer de la boucle deliver.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>$(xml_escaped "$user")</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$(xml_escaped "$user")</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>conhost.exe</Command>
+      <Arguments>--headless wsl.exe -d $(xml_escaped "\"$distro\"") -u $(xml_escaped "\"$user_name\"") --exec $(xml_escaped "\"$keepalive\"")</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+XML
+}
+
+need_wsl() {
+    if ! on_wsl; then
+        echo "pas sous WSL : rien à maintenir allumé."
+        exit 78
+    fi
+}
+
+install_keepalive() {
+    local schtasks whoami wslpath user xml output name distro
+    need_wsl
+    if ! distro=$(distro_name); then
+        echo "deliver-timer : distribution WSL introuvable (ni WSL_DISTRO_NAME, ni wslpath -w /) : lance la commande depuis un terminal WSL de la distribution à garder allumée." >&2
+        exit 1
+    fi
+    schtasks=$(windows_tool schtasks.exe) || exit 1
+    whoami=$(windows_tool whoami.exe) || exit 1
+    wslpath=$(command -v wslpath) || { echo "deliver-timer : wslpath introuvable." >&2; exit 1; }
+    user=$("$whoami" | tr -d '\r') || user=""
+    if [ -z "$user" ]; then
+        echo "deliver-timer : compte Windows illisible (whoami.exe) : rien n'est changé dans Windows." >&2
+        exit 1
+    fi
+    name=$(task_name)
+    mkdir -p "$(dirname "$keepalive")"
+    {
+        echo "#!/bin/bash"
+        echo "# Écrit par deliver-timer : garde l'instance WSL allumée tant qu'il tourne,"
+        echo "# lancé par la tâche Windows $name. Retrait : deliver-timer wsl remove."
+        echo "exec -a deliver-wsl-keepalive sleep infinity"
+    } > "$keepalive"
+    chmod 755 "$keepalive"
+    # Task Scheduler reads its XML as UTF-16, from a path of Windows.
+    xml=$(mktemp)
+    task_xml "$user" "$distro" | iconv -f UTF-8 -t UTF-16 > "$xml"
+    if ! output=$("$schtasks" /Create /TN "$name" /XML "$("$wslpath" -w "$xml")" /F 2>&1); then
+        rm -f "$xml"
+        keepalive_installed || rm -f "$keepalive"
+        echo "deliver-timer : tâche Windows $name non créée${output:+ : $output}" >&2
+        exit 1
+    fi
+    rm -f "$xml"
+    if ! keepalive_running; then
+        if ! output=$("$schtasks" /Run /TN "$name" 2>&1) || ! keepalive_started; then
+            echo "tâche Windows $name installée, mais le maintien ne tourne pas${output:+ ($output)} : wsl.exe n'a pas lancé $keepalive. Elle réessaie à la prochaine ouverture de ta session Windows ; d'ici là, garde un terminal WSL ouvert. État : deliver-timer wsl status"
+            exit 3
+        fi
+    fi
+    echo "maintien de l'instance WSL installé et en marche : la tâche Windows $name lance $keepalive par wsl.exe, sans fenêtre, à chaque ouverture de ta session Windows. L'instance $distro reste allumée sans terminal ouvert, et le timer avec elle."
+    echo "limites : après un redémarrage de Windows, la boucle repart à l'ouverture de ta session Windows ; rien ne tourne pendant la veille."
+    echo "état : deliver-timer wsl status ; retrait : deliver-timer wsl remove"
+}
+
+# Code 0 when removed, 1 when the task could not be deleted.
+remove_keepalive() {
+    local schtasks output
+    schtasks=$(windows_tool schtasks.exe) || return 1
+    if ! output=$("$schtasks" /Delete /TN "$(task_name)" /F 2>&1); then
+        echo "deliver-timer : tâche Windows $(task_name) non supprimée${output:+ : $output} ; retire-la dans le Planificateur de tâches." >&2
+        return 1
+    fi
+    pkill -u "$user_name" -x -f "$keepalive_process" > /dev/null 2>&1 || true
+    rm -f "$keepalive"
+    rmdir "$(dirname "$keepalive")" > /dev/null 2>&1 || true
+}
+
+wsl_command() {
+    case "${1:-status}" in
+        status)
+            need_wsl
+            keepalive_state
+            ;;
+        install) install_keepalive ;;
+        remove)
+            need_wsl
+            if ! keepalive_installed; then
+                echo "aucun maintien de l'instance WSL à retirer."
+                return
+            fi
+            remove_keepalive || exit 1
+            echo "maintien de l'instance WSL retiré : elle s'éteindra environ une minute après la fermeture du dernier terminal, et le timer avec elle."
+            ;;
+        *) usage ;;
+    esac
 }
 
 case "$command_name" in
@@ -596,5 +869,6 @@ case "$command_name" in
     install) install_timer "$@" ;;
     remove) remove_timer ;;
     status) status_timer ;;
+    wsl) wsl_command "$@" ;;
     *) usage ;;
 esac
