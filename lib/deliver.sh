@@ -9,17 +9,29 @@ SCOPE_HINT="réseau, authentification ou scope project manquant : gh auth refres
 DELIVER_DEFAULTS='
 .board = ((.board // {}) | if type == "object" then .statusField //= "Status" else . end)
 | .loop = ((.loop // {}) | if type == "object" then (.interval //= "5m" | .maxParallel //= 2 | .stallMinutes //= 45) else . end)
+| .memory = ((if .memory == null then {} else .memory end) | if type == "object" and .tidyDays == null then .tidyDays = 7 else . end)
 | .commands //= {}
 | .conventions //= []
 | .taskWorktreeLinks //= []
 | .branchPrefixes //= ["feat", "fix", "chore", "docs", "refactor"]
 | .language //= "fr"'
 
+# The validation takes 7.0 or 1e1 for an integer, and jq prints a number as it
+# was written: every integer setting written otherwise is read back as a plain
+# integer, which the shell can compare. One written as plain digits is kept as
+# written, since floor would turn a large one into 1E+16 or round it.
+DELIVER_INTEGERS='
+def plain: if (tostring | test("^[0-9]+$")) then . else floor end;
+.board.number |= plain
+| .loop.maxParallel |= plain
+| .loop.stallMinutes |= plain
+| .memory.tidyDays |= plain'
+
 DELIVER_RULES='
 def at(f): try f catch null;
 def filled: type == "string" and length > 0;
 def name: filled and (contains("\"") | not);
-def positive: type == "number" and . == floor and . > 0;
+def positive: type == "number" and . == floor and . >= 1;
 def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
 def loop_keys: ["interval", "maxParallel", "stallMinutes"];
@@ -39,18 +51,31 @@ check(.board.statusField; name; "board.statusField : chaîne non vide sans guill
 ((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
 (loop_keys[] as $key | loop_error($key; at(.loop[$key]))),
+check(.memory; type == "object"; "memory : objet attendu"),
+check(.memory.tidyDays; positive and . <= 3650; "memory.tidyDays : entier de 1 à 3650 attendu"),
 check(.commands; type == "object"; "commands : objet attendu"),
 check(.commands.verify; filled; "commands.verify : commande obligatoire, chaîne non vide attendue"),
 (.commands | objects | to_entries[] | select(.key != "verify" and (.value | type) != "string") | "commands.\(.key) : chaîne attendue"),
 check(.conventions; texts; "conventions : tableau de chaînes attendu"),
 check(.taskWorktreeLinks; texts; "taskWorktreeLinks : tableau de chaînes attendu"),
 check(.branchPrefixes; texts; "branchPrefixes : tableau de chaînes attendu"),
-check(.language; type == "string"; "language : chaîne attendue")'
+check(.language; type == "string"; "language : chaîne attendue"),
+(select(has("session")) | "session : se règle dans .claude/deliver.local.json, jamais dans le fichier partagé")'
 
 DELIVER_LOCAL_VALIDATION="$DELIVER_RULES"'
-(keys[] | select(. != "loop") | "\(.) : seule la clé loop se règle localement"),
+def session_error($key; $value):
+    if $key == "tokenCommand" then
+        if ($value | filled) then empty else "session.tokenCommand : chaîne non vide attendue" end
+    elif $key == "settings" then
+        if ($value | type != "object") then "session.settings : objet attendu"
+        elif ($value | has("env") and (.env | type) != "object") then "session.settings.env : objet attendu"
+        else empty end
+    else "session.\($key) : clé inconnue" end;
+(keys[] | select(. != "loop" and . != "session") | "\(.) : seules les clés loop et session se règlent localement"),
 (select(has("loop")) | .loop
-    | if type == "object" then to_entries[] | loop_error(.key; .value) else "loop : objet attendu" end)'
+    | if type == "object" then to_entries[] | loop_error(.key; .value) else "loop : objet attendu" end),
+(select(has("session")) | .session
+    | if type == "object" then to_entries[] | session_error(.key; .value) else "session : objet attendu" end)'
 
 main_root() {
     if [ -n "${AUTO_DELIVER_ROOT:-}" ]; then
@@ -76,9 +101,10 @@ config_path() {
     echo "$root/.claude/deliver.json"
 }
 
-# Per-user settings, never versioned: only the loop is set there, over the
-# shared file. Always read from the main repository, since a worktree has no
-# copy of an untracked file.
+# Per-user settings, never versioned: the loop, over the shared file, and the
+# delivery sessions (token, Claude Code settings), which only this file sets.
+# Always read from the main repository, since a worktree has no copy of an
+# untracked file.
 local_config_path() {
     if [ -n "${DELIVER_LOCAL_CONFIG:-}" ]; then
         echo "$DELIVER_LOCAL_CONFIG"
@@ -134,9 +160,9 @@ load_config() {
     DELIVER_LOCAL_CONFIG_FILE=""
     if [ -f "$local_file" ]; then
         DELIVER_LOCAL_CONFIG_FILE=$local_file
-        DELIVER_CONFIG_JSON=$(jq -c -s ".[0] * {loop: (.[1].loop // {})} | $DELIVER_DEFAULTS" "$file" "$local_file")
+        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file" "$local_file")
     else
-        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
+        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file")
     fi
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)
@@ -150,6 +176,96 @@ load_config() {
 
 lock_file() {
     echo "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/auto-deliver.lock"
+}
+
+# Outside the repository, which the sessions may write to (the Git folder of
+# the main repository holds their commits): a session must not be able to
+# change the settings of its next resume. One folder per repository.
+session_settings_path() {
+    local root common
+    root=$(main_root) || return 1
+    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || return 1
+    echo "${XDG_STATE_HOME:-$HOME/.local/state}/deliver/$(basename "$root")-$(printf '%s' "$common" | sha256sum | cut -c1-12)/settings.json"
+}
+
+# Writes the delivery sessions' settings to a private file (folder 700, file
+# 600): the Claude Code settings of session.settings, plus, with
+# session.tokenCommand, the restricted token in their environment. gh then reads
+# an empty configuration folder of its own instead of the human's, and git goes
+# through HTTPS with gh's credential helper, never through SSH nor the human's
+# SSH agent, so that both act with that token. The token goes through the
+# environment, never a process's arguments. A sandbox given there, unless
+# disabled, must work: by default Claude Code runs the commands without it when
+# a dependency is missing, and a background session would warn no one; the
+# session refuses to start instead, unless failIfUnavailable is false. Prints
+# why on failure.
+write_session_settings() {
+    local file="$1" dir command errors token status reason temporary
+    dir=$(dirname "$file")
+    command=$(config_get '.session.tokenCommand // ""')
+    token=""
+    if [ -n "$command" ]; then
+        errors=$(mktemp)
+        if token=$(cd "$(main_root)" && bash -c "$command" < /dev/null 2> "$errors"); then
+            status=0
+        else
+            status=$?
+        fi
+        reason=$(sed '/^[[:space:]]*$/d' "$errors" | tail -n 1)
+        rm -f "$errors"
+        token=$(head -n 1 <<< "$token" | tr -d '[:space:]')
+        if [ "$status" -ne 0 ] || [ -z "$token" ]; then
+            if [ "$status" -eq 0 ]; then
+                reason="sortie vide"
+            elif [ -z "$reason" ]; then
+                reason="code de sortie $status"
+            fi
+            echo "jeton des sessions illisible (session.tokenCommand : $reason)"
+            return 1
+        fi
+    fi
+    if ! { (umask 077 && mkdir -p "$dir/gh") && chmod 700 "$dir" "$dir/gh" && temporary=$(mktemp "$dir/settings.XXXXXX"); }; then
+        echo "réglages des sessions non écrits ($dir)"
+        return 1
+    fi
+    if ! DELIVER_SESSION_TOKEN="$token" DELIVER_SESSION_GH="$dir/gh" jq '.session.settings // {}
+        | if (.sandbox | type) == "object" and .sandbox.enabled != false and .sandbox.failIfUnavailable != false then
+            .sandbox.failIfUnavailable = true
+          else . end
+        | if env.DELIVER_SESSION_TOKEN != "" then
+            .env = ((.env // {}) + {
+                GH_TOKEN: env.DELIVER_SESSION_TOKEN,
+                GITHUB_TOKEN: env.DELIVER_SESSION_TOKEN,
+                GH_CONFIG_DIR: env.DELIVER_SESSION_GH,
+                GIT_SSH_COMMAND: "false",
+                SSH_AUTH_SOCK: "",
+                GIT_CONFIG_COUNT: "4",
+                GIT_CONFIG_KEY_0: "credential.helper", GIT_CONFIG_VALUE_0: "",
+                GIT_CONFIG_KEY_1: "credential.helper", GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+                GIT_CONFIG_KEY_2: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_2: "git@github.com:",
+                GIT_CONFIG_KEY_3: "url.https://github.com/.insteadOf", GIT_CONFIG_VALUE_3: "ssh://git@github.com/"
+            })
+          else . end' <<< "$DELIVER_CONFIG_JSON" > "$temporary" || ! mv -f "$temporary" "$file"; then
+        rm -f "$temporary"
+        echo "réglages des sessions non écrits ($file)"
+        return 1
+    fi
+}
+
+# Whether the delivery sessions require a working sandbox (see
+# write_session_settings), and, on Linux, which of its tools is missing: a
+# session would refuse to start, so nothing is launched. Prints the first
+# missing tool and fails, or prints nothing.
+missing_sandbox_tool() {
+    local tool
+    [ "$(config_get '(.session.settings.sandbox | type) == "object" and .session.settings.sandbox.enabled != false and .session.settings.sandbox.failIfUnavailable != false')" = "true" ] || return 0
+    [ "$(uname -s)" = "Linux" ] || return 0
+    for tool in ${DELIVER_SANDBOX_TOOLS:-bwrap socat}; do
+        if ! command -v "$tool" > /dev/null; then
+            echo "$tool"
+            return 1
+        fi
+    done
 }
 
 take_lock() {

@@ -15,6 +15,8 @@ Conception : `${CLAUDE_PLUGIN_ROOT}/docs/design.md`. Toute la logique du tri vit
 
 Chaque session de livraison s'ouvre avec Remote Control actif (`claude --bg … --remote-control "deliver #N"`, comme `/rc`) et lance `/deliver:manual --auto #N` : elle se suit et se pilote aussi depuis claude.ai/code ou l'application mobile, sous le nom `deliver #N`. Le compte rendu d'un passage donne l'identifiant de la session à chaque lancement, reprise, livraison en cours ou en pause (`#N lancée (session <id>)`, `#N en cours (session <id>)`, `#N en pause (<colonne>, session <id>)`), celui que prennent `claude attach`, `logs` et `stop` ; pour une reprise qui démarre une copie, c'est l'identifiant de la copie. Au plus `loop.maxParallel` livraisons tournent en même temps.
 
+Avec la clé `session` de `.claude/deliver.local.json`, chaque session de livraison reçoit `--settings <fichier>` : le jeton du compte machine et ses réglages (bac à sable). Un jeton illisible arrête le passage (« passage arrêté : jeton des sessions illisible (…) ») : relayer le message, sans réessayer. Mise en place : `/deliver:setup` ; modèle de menace : `${CLAUDE_PLUGIN_ROOT}/docs/design.md`.
+
 ## Statuts
 
 L'état d'une livraison est la colonne de l'issue dans le board configuré (`board` : propriétaire, numéro du projet GitHub, champ de statut). Chaque colonne a un rôle ; son nom vient de `statuses` (`deliver-config get .statuses.<rôle>`). `deliver-status <N> <rôle>` la change (il ajoute l'issue au projet si elle n'y est pas) ; `deliver-status --check` vérifie que le board est lisible et que le champ a les cinq colonnes. Le jeton `gh` doit porter le scope `project` (`gh auth refresh -s project`).
@@ -31,6 +33,10 @@ Surveillance de la PR (rôle `inReview`), tant qu'elle est ouverte et qu'aucune 
 - un commentaire d'un humain (auteur `OWNER`, `MEMBER` ou `COLLABORATOR`, corps sans marqueur `<!-- deliver:… -->`) sur l'issue ou la PR, ou une revue autre qu'une approbation sans texte, postés après le dernier commentaire `<!-- deliver:done -->` de l'issue (après l'ouverture de la PR s'il n'y en a pas).
 
 L'un des deux relance la livraison en reprise dans son worktree (`#N en revue : conflit avec main, 2 commentaires, retouche lancée`), sous le plafond `loop.maxParallel`, et repasse l'issue en `inProgress` ; la reprise résout le conflit ou traite les commentaires, pousse sur la même PR et poste un nouveau rapport. La CI n'est pas surveillée : une CI cassée se signale en commentaire. PR fusionnée ou fermée : plus rien à surveiller. Remettre l'issue dans la colonne du rôle `ready` relance aussi une reprise.
+
+## Mémoire des livraisons
+
+Les livraisons partagent une mémoire du dépôt (`deliver-memory`), lue au cadrage et complétée au rapport. Tous les `memory.tidyDays` jours (défaut 7), si elle a des notes et qu'une place est libre sous `loop.maxParallel`, la boucle lance son tri dans une session `deliver memory` en arrière-plan, dans le dépôt principal (`/deliver:memory --auto`). Le tri passe avant les issues à lancer, pour qu'une file continue ne le retarde pas sans fin, et occupe une place tant qu'il tourne ; une session interactive du même nom n'est pas le tri. Le compte rendu dit `mémoire : tri lancé`, `en cours`, `en attente (plafond)`, puis `tri fini`, avec le nombre de propositions pour les conventions s'il y en a : elles attendent un `/deliver:memory` lancé à la main. Une session de tri bloquée depuis `loop.stallMinutes` minutes est arrêtée. Le tri compte comme fait dès son lancement : le suivant part `memory.tidyDays` jours plus tard, même après un échec.
 
 ## Sans argument : démarrer la boucle
 
