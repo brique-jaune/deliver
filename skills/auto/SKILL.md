@@ -1,7 +1,7 @@
 ---
 name: auto
-description: Lance la boucle de la machine, qui livre en parallèle les issues GitHub de la colonne « prête » des boards de tous les dépôts inscrits (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree, sous un plafond commun à la machine), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention. `stop` coupe les livraisons du dépôt courant (levée à part, par l'humain : `deliver-stop --resume`), `pause` et `resume` arrêtent ou relancent toute la machine.
-argument-hint: "[tick | stop | pause | resume]"
+description: Lance la boucle de la machine, qui livre en parallèle les issues GitHub de la colonne « prête » des boards de tous les dépôts inscrits (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree, sous un plafond commun à la machine), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention. La boucle tourne par un timer du système (systemd ou cron, sans session ni jeton pour un passage vide) ou, à défaut, par /loop ; `timer` donne l'état du timer, `timer remove` le retire. `stop` coupe les livraisons du dépôt courant (levée à part, par l'humain : `deliver-stop --resume`), `pause` et `resume` arrêtent ou relancent toute la machine.
+argument-hint: "[tick | stop | pause | resume | timer [remove]]"
 disable-model-invocation: true
 ---
 
@@ -9,13 +9,20 @@ disable-model-invocation: true
 
 Entrée : `$ARGUMENTS`
 
-Conception : `${CLAUDE_PLUGIN_ROOT}/docs/design.md`. Toute la logique du tri vit dans `deliver-tick`, le worker de la machine : ce skill ne fait que le lancer. Configuration : `.claude/deliver.json` de chaque dépôt (`/deliver:setup` l'écrit), et `~/.config/deliver/config.json` pour la machine (rythme `loop.interval`, plafond global `loop.maxParallel`).
+Conception : `${CLAUDE_PLUGIN_ROOT}/docs/design.md`. Toute la logique du tri vit dans `deliver-tick`, le worker de la machine : ce skill ne fait que le lancer, ou le confier à un timer du système. Configuration : `.claude/deliver.json` de chaque dépôt (`/deliver:setup` l'écrit), et `~/.config/deliver/config.json` pour la machine (rythme `loop.interval`, plafond global `loop.maxParallel`).
 
 ## Une boucle par machine
 
 Une seule boucle suit tous les dépôts inscrits dans le registre de la machine (`~/.config/deliver/repos`, `deliver-repos list`) et leurs boards. Un dépôt est suivi s'il est inscrit et que son dépôt principal a un `.claude/deliver.json` valide ; `/deliver:setup`, `/deliver:auto` et `deliver-tick` lancés dans un dépôt configuré l'inscrivent. `deliver-repos remove` le désinscrit ; retirer son `.claude/deliver.json` cesse aussi de le suivre.
 
 À chaque passage, `deliver-tick` lit une fois chaque board (balayage), dépose dans l'inbox de la machine (`~/.local/state/deliver/inbox/`) les issues à examiner, puis les traite chacune dans son dépôt, avec sa configuration et ses worktrees. Le compte rendu préfixe chaque ligne de son dépôt (`acme/widgets#12 lancée (session …)`). Une autre source peut déposer une issue par `deliver-inbox add <owner>/<repo> <N> <source>` : le passage suivant relit sa colonne avant d'agir.
+
+## Deux lanceurs
+
+- **Timer système** (recommandé quand la machine en offre un) : `deliver-timer` installe un seul timer pour la machine, `systemd --user` (`deliver-tick.service` et `deliver-tick.timer`) ou à défaut, hors WSL, une ligne `cron`, qui lance le worker toutes les `loop.interval` de la machine, sans session Claude : un passage vide ne coûte aucun jeton, et la boucle tourne même sans session ouverte. Il suit tous les dépôts inscrits : `/deliver:auto` lancé dans un autre dépôt l'inscrit et voit que le timer tourne déjà, sans en installer un second. Comptes rendus : `journalctl --user -u deliver-tick.service`, ou, avec `cron`, `~/.local/state/deliver/tick.log`.
+- **`/loop`** (repli, quand ni `systemd --user` ni, hors WSL, un démon `cron` ne tournent, ou si l'utilisateur refuse le timer) : la session qui a lancé `/deliver:auto` relance `/deliver:auto tick` toutes les `loop.interval`, un tour de modèle par passage, tant qu'elle reste ouverte.
+
+Les deux passent par le verrou machine (`~/.local/state/deliver/worker.lock`) : un `/deliver:auto tick` lancé à la main pendant un passage du timer sort aussitôt (« passage déjà en cours »). La pause de la machine et celle d'un dépôt valent pour les deux.
 
 ## Sessions
 
@@ -53,8 +60,10 @@ Les livraisons partagent une mémoire du dépôt (`deliver-memory`), lue au cadr
 5. `deliver-stop --check`. Un échec : les livraisons de ce dépôt sont coupées par un arrêt d'urgence ; le dire en relayant son message (l'humain lève l'arrêt du dépôt par `deliver-stop --resume`, que `/deliver:auto resume` ne fait pas) et continuer : les autres dépôts livrent.
 6. `deliver-status --check`. Un échec : s'arrêter en relayant son message (scope `project` manquant : `! gh auth refresh -s project` ; colonne absente : l'ajouter au champ de statut du board, ou relancer `/deliver:setup`).
 7. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
-8. Lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config machine .loop.interval`. Cette session ne peut pas voir une boucle lancée dans une autre : deux boucles restent sans danger (un seul passage à la fois sur la machine), elles doublent seulement le rythme. Si une autre boucle tourne déjà, l'inscription suffisait.
-9. Une ligne pour finir : la boucle vit tant que cette session reste ouverte et suit tous les dépôts inscrits (`deliver-repos list`) ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe les livraisons de ce dépôt, `/deliver:auto pause` toute la machine.
+8. `deliver-timer status`. Code 0 : le timer de la machine tourne déjà, à l'intervalle de la configuration de la machine. Relayer sa sortie, dire que la boucle tourne sans session pour tous les dépôts inscrits, ce dépôt compris, puis finir par la ligne de l'étape 11 : pas de second timer, pas de `/loop` en plus. Code 3 : un timer est installé mais ne tourne pas, tourne à un autre intervalle ou avec le lanceur d'une autre version ; relayer sa sortie et continuer : l'installation de l'étape 10 le remplace. Code 1 : aucun timer, continuer.
+9. `deliver-timer check`. Code 78 : aucun timer système ; relayer sa sortie et passer à l'étape 11 avec `/loop`. Code 0 : relayer sa sortie (mode possible et avertissements, WSL ou « linger ») et demander par `AskUserQuestion` : « Timer système (recommandé) » (un seul timer pour la machine, sans session ni jeton pour un passage vide, comptes rendus dans le journal ou un fichier) ou « `/loop` dans cette session ». Rien ne s'installe sans cet accord.
+10. Timer accepté : `deliver-timer install`. Code 0 : relayer sa sortie telle quelle (où lire les comptes rendus, comment le retirer, avertissements), puis finir par la ligne de l'étape 11 : la boucle tourne sans cette session, qui peut se fermer. Un échec (vérification de `gh` ou `claude` hors d'un terminal, plugin absent du registre ou installé pour un projet seulement, configuration de la machine invalide) : relayer son message, puis passer à `/loop` en le disant.
+11. `/loop` (seulement sans timer) : lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config machine .loop.interval`. Cette session ne peut pas voir une boucle `/loop` lancée dans une autre : deux boucles restent sans danger (un seul passage à la fois sur la machine), elles doublent seulement le rythme. Une ligne pour finir : la boucle suit tous les dépôts inscrits (`deliver-repos list`) et vit, avec `/loop`, tant que cette session reste ouverte ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe les livraisons de ce dépôt, `/deliver:auto pause` toute la machine, `/deliver:auto timer remove` retire le timer.
 
 ## `tick` : un passage
 
@@ -66,9 +75,19 @@ Lancer `deliver-stop` avec un délai de 300000 ms pour l'outil Bash (il attend j
 
 Ne pas supprimer la tâche planifiée de la boucle : elle sert aussi les autres dépôts, et la pause du dépôt suffit. Rien d'autre : aucune suppression de worktree, de branche ni de PR, aucune commande `gh`, `git` ou `claude` hors du script. Un code de sortie non nul : relayer les lignes en échec (session à arrêter à la main, colonne ou commentaire non posés, board, sessions ou PR illisibles, verrou encore tenu, issues notées « à rendre par le prochain deliver-stop » et leur liste finale) et la ligne « Arrêt incomplet », sans réessayer : relancer l'arrêt, ou passer soi-même une issue en `needsHuman`, revient à l'humain, à qui le dire.
 
+## `timer` : état du timer de la machine
+
+Sans autre argument : `deliver-timer status`, sortie relayée telle quelle ; code 1 : aucun timer (une boucle `/loop` vit dans la session qui l'a lancée) ; code 3 : installé mais arrêté, à un autre intervalle ou avec le lanceur d'une autre version, `/deliver:auto` le réinstalle.
+
+`timer remove` : retirer le timer de la machine.
+
+1. `deliver-timer status`. Code 1 : aucun timer pour la machine ; le dire et s'arrêter.
+2. Sinon, relayer sa sortie et demander l'accord par `AskUserQuestion` (« Retirer le timer » ou « Le garder ») : le retirer arrête la boucle pour tous les dépôts inscrits.
+3. Accord : `deliver-timer remove`, sortie relayée. Les sessions de livraison en cours continuent ; plus aucun passage ne part tant que `/deliver:auto` n'est pas relancé. Pour un arrêt passager, `/deliver:auto pause` suffit et garde le timer.
+
 ## `pause` : mettre la machine en pause
 
-Lancer `deliver-pause on` et relayer sa sortie telle quelle. Il pose `~/.local/state/deliver/paused` : chaque passage du worker sort aussitôt en le disant, quel que soit son lanceur, et ne lance, reprend ni arrête rien dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper, `/deliver:auto stop` dans chaque dépôt. Si cette session a lancé la boucle (skill `loop`, avec `/deliver:auto tick`), la garder : la pause suffit.
+Lancer `deliver-pause on` et relayer sa sortie telle quelle. Il pose `~/.local/state/deliver/paused` : chaque passage du worker sort aussitôt en le disant, quel que soit son lanceur, et ne lance, reprend ni arrête rien dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper, `/deliver:auto stop` dans chaque dépôt. Si cette session a lancé la boucle (skill `loop`, avec `/deliver:auto tick`), la garder, comme le timer système : la pause suffit.
 
 ## `resume` : lever la pause de la machine
 
