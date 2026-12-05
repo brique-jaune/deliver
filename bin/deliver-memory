@@ -20,14 +20,18 @@ usage() {
 }
 
 memory_dir() {
-    local root
-    root=$(main_root) || { echo "pas dans un dépôt git" >&2; exit 1; }
-    echo "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/deliver-memory"
+    local root common
+    if ! root=$(main_root) || ! common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2> /dev/null) || [ -z "$common" ]; then
+        echo "mémoire introuvable : pas dans un dépôt git" >&2
+        exit 2
+    fi
+    echo "$common/deliver-memory"
 }
 
+# index.md and proposals.md are the memory's own files, never notes.
 valid_name() {
     case "$1" in
-        index | '' | -* | *[!a-z0-9-]*) return 1 ;;
+        index | proposals | '' | -* | *[!a-z0-9-]*) return 1 ;;
     esac
     [ "${#1}" -le 60 ]
 }
@@ -37,7 +41,7 @@ summary_of() {
 }
 
 notes() {
-    find "$dir" -maxdepth 1 -name '*.md' ! -name index.md -printf '%f\n' | sed 's/\.md$//' | LC_ALL=C sort
+    find "$dir" -maxdepth 1 -name '*.md' ! -name index.md ! -name proposals.md -printf '%f\n' | sed 's/\.md$//' | LC_ALL=C sort
 }
 
 write_index() {
@@ -62,7 +66,7 @@ lock() {
 
 write_note() {
     local name="$1" file="$2" summary length bytes count
-    valid_name "$name" || { echo "nom de note invalide : $name (minuscules, chiffres et tirets, 60 caractères au plus, pas « index »)" >&2; exit 1; }
+    valid_name "$name" || { echo "nom de note invalide : $name (minuscules, chiffres et tirets, 60 caractères au plus, ni « index » ni « proposals »)" >&2; exit 1; }
     [ -r "$file" ] || { echo "fichier illisible : $file" >&2; exit 1; }
     summary=$(summary_of "$file")
     [ -n "$summary" ] || { echo "note sans résumé : sa première ligne non vide le donne" >&2; exit 1; }

@@ -123,6 +123,17 @@ test_tidy_is_due_after_the_configured_days() {
     config_set '.memory.tidyDays = 10'
     "$MEMORY" due
     assert_eq "1" "$?" "plafond de dix jours"
+    config_set '.memory.tidyDays = 0'
+    "$MEMORY" due 2> /dev/null
+    assert_eq "2" "$?" "configuration invalide : erreur, pas « rien à trier »"
+}
+
+test_outside_a_repository_fails_instead_of_guessing() {
+    local output
+    output=$(cd "$SANDBOX" && AUTO_DELIVER_ROOT="$SANDBOX/stubs" "$MEMORY" index 2>&1)
+    assert_eq "2" "$?" "code de sortie"
+    assert_contains "$output" "dépôt" "message"
+    [ ! -e /deliver-memory ] || fail "aucun dossier à la racine"
 }
 
 test_proposals_are_kept_apart_from_the_index() {
@@ -139,6 +150,18 @@ test_proposals_are_kept_apart_from_the_index() {
     "$MEMORY" proposals "$SANDBOX/proposals.md" > /dev/null
     assert_eq "" "$("$MEMORY" proposals)" "propositions vidées"
     assert_eq "0" "$("$MEMORY" proposals --count)" "compte nul"
+    printf -- '- README.md : une leçon\n' > "$SANDBOX/proposals.md"
+    "$MEMORY" proposals "$SANDBOX/proposals.md" > /dev/null
+    write_note other "Autre leçon" > /dev/null
+    assert_not_contains "$("$MEMORY" index)" "proposals" "index régénéré sans les propositions"
+    assert_contains "$(write_note other "Autre" 2>&1)" "(2/30)" "les propositions ne prennent pas de place"
+    output=$(write_note proposals "Résumé" 2>&1)
+    assert_eq "1" "$?" "nom réservé aux propositions"
+    output=$("$MEMORY" show proposals 2>&1)
+    assert_eq "1" "$?" "les propositions ne se lisent pas comme une note"
+    "$MEMORY" remove lesson other > /dev/null
+    "$MEMORY" due
+    assert_eq "1" "$?" "des propositions sans note : rien à trier"
     head -c 4001 /dev/zero | tr '\0' x > "$SANDBOX/proposals.md"
     output=$("$MEMORY" proposals "$SANDBOX/proposals.md" 2>&1)
     assert_eq "1" "$?" "propositions trop longues"
