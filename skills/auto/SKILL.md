@@ -1,7 +1,7 @@
 ---
 name: auto
-description: Lance une boucle locale qui livre en parallèle les issues GitHub de la colonne « prête » du board configuré (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention.
-argument-hint: "[tick]"
+description: Lance une boucle locale qui livre en parallèle les issues GitHub de la colonne « prête » du board configuré (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention. `stop` coupe la boucle et toutes les livraisons en cours, `resume` lève cet arrêt.
+argument-hint: "[tick | stop | resume]"
 disable-model-invocation: true
 ---
 
@@ -36,11 +36,22 @@ L'un des deux relance la livraison en reprise dans son worktree (`#N en revue : 
 
 1. Prérequis, chacun dans sa commande : `gh auth status`, `claude --version`. Un échec : s'arrêter en disant lequel et comment le corriger.
 2. `deliver-config check`. Un échec : s'arrêter en relayant son message et en renvoyant vers `/deliver:setup`.
-3. `deliver-status --check`. Un échec : s'arrêter en relayant son message (scope `project` manquant : `! gh auth refresh -s project` ; colonne absente : l'ajouter au champ de statut du board, ou relancer `/deliver:setup`).
-4. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
-5. Lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config get .loop.interval`.
-6. Une ligne pour finir : la boucle vit tant que cette session reste ouverte ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une.
+3. `deliver-stop --check`. Un échec : la boucle est coupée par un arrêt d'urgence ; s'arrêter en relayant son message, sans rien lancer : `/deliver:auto resume` lève l'arrêt.
+4. `deliver-status --check`. Un échec : s'arrêter en relayant son message (scope `project` manquant : `! gh auth refresh -s project` ; colonne absente : l'ajouter au champ de statut du board, ou relancer `/deliver:setup`).
+5. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
+6. Lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config get .loop.interval`.
+7. Une ligne pour finir : la boucle vit tant que cette session reste ouverte ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe tout d'un coup.
 
 ## `tick` : un passage
 
 Lancer `deliver-tick` et relayer sa sortie telle quelle, en une réponse courte (« Rien à faire. » si elle est vide). Rien d'autre : aucune lecture de code, aucune commande `gh`, `git` ou `claude` hors du script, aucune décision à la place du script. Un code de sortie non nul : relayer son message d'erreur, sans réessayer.
+
+## `stop` : arrêt d'urgence
+
+Lancer `deliver-stop` et relayer sa sortie telle quelle. Il pose le fichier de pause (`<git-common-dir>/deliver.paused`), qui rend inerte tout passage de la boucle, quel que soit son lanceur ; attend la fin d'un passage en cours ; arrête toutes les sessions de livraison en arrière-plan du dépôt, `busy` comprises, sans toucher à celles d'un autre dépôt ni aux sessions interactives (signalées) ; remet dans la colonne du rôle `needsHuman` les issues coupées qui étaient en `inProgress` ou `ready`, avec un commentaire `<!-- deliver:stopped -->` qui dit comment les relancer ; puis liste les worktrees, branches et PR restés en place. Rien n'est supprimé ni poussé.
+
+Si cette session porte la boucle (lancée par le skill `loop` avec `/deliver:auto tick`), l'arrêter aussi : la pause la rend déjà inerte, l'arrêter évite des passages pour rien. Rien d'autre : aucune suppression de worktree, de branche ni de PR, aucune commande `gh`, `git` ou `claude` hors du script. Un code de sortie non nul : relayer les lignes en échec (session à arrêter à la main, colonne non changée), sans réessayer.
+
+## `resume` : lever l'arrêt
+
+Lancer `deliver-stop --resume` et relayer sa sortie telle quelle : il retire le fichier de pause. Les issues coupées restent où l'arrêt les a mises ; c'est l'humain qui les remet dans la colonne du rôle `ready` pour les relancer. Ne pas relancer la boucle : `/deliver:auto` sans argument le fait.
