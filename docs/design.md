@@ -29,6 +29,8 @@ Une session Claude en arrière-plan par issue : `claude --bg -w deliver-<N> -n "
 
 Écartés : les sous-agents de la session de la boucle (un sous-agent ne lance pas de sous-agents, le contexte de la boucle enfle) et l'exécution dans le cloud (pas d'accès à l'outillage local).
 
+Avec la clé `session` des réglages locaux, chaque lancement et chaque reprise reçoit aussi `--settings <fichier>`, le fichier de réglages des sessions de livraison (voir « Modèle de menace »).
+
 ## Colonnes du board (seul état durable)
 
 L'état d'une livraison est la valeur du champ de statut (`board.statusField`) de l'issue dans le board. Les colonnes sont désignées par rôle ; leurs noms viennent de la configuration.
@@ -94,7 +96,7 @@ voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa
 
 ## Configuration
 
-`.claude/deliver.json` est lu par `jq` depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal ; `DELIVER_CONFIG` l'impose. Les réglages locaux de `.claude/deliver.local.json` (dépôt principal, jamais versionné, `DELIVER_LOCAL_CONFIG` l'impose) remplacent les valeurs de `loop`, et seulement elles : le rythme et le plafond de la boucle dépendent de la machine, pas du dépôt. Les deux fichiers sont validés chacun de leur côté, puis fusionnés. `deliver-config show` (derrière `/deliver:config`) liste chaque valeur effective avec son origine : `dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`, que `deliver-tick` lit avant la configuration. `deliver-config check` valide le fichier (règles et défauts dans `README.md`) ; tous les exécutables qui lisent le board le valident d'abord et renvoient vers `/deliver:setup` en cas d'erreur.
+`.claude/deliver.json` est lu par `jq` depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal ; `DELIVER_CONFIG` l'impose. Les réglages locaux de `.claude/deliver.local.json` (dépôt principal, jamais versionné, `DELIVER_LOCAL_CONFIG` l'impose) remplacent les valeurs de `loop`, et règlent seuls `session` : le rythme et le plafond de la boucle, comme le jeton et le bac à sable des sessions de livraison, dépendent de la machine, pas du dépôt. Une clé `session` dans le fichier versionné est refusée plutôt qu'ignorée : une équipe qui croirait y régler le bac à sable lancerait des sessions sans. Les deux fichiers sont validés chacun de leur côté, puis fusionnés. `deliver-config show` (derrière `/deliver:config`) liste chaque valeur effective avec son origine : `dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`, que `deliver-tick` lit avant la configuration. `deliver-config check` valide le fichier (règles et défauts dans `README.md`) ; tous les exécutables qui lisent le board le valident d'abord et renvoient vers `/deliver:setup` en cas d'erreur.
 
 Les commandes du projet passent par `deliver-run`, lancé à la racine du worktree courant, avec `DELIVER_ROOT` et `DELIVER_WORKTREE` exportés ; une commande facultative absente rend le code 78 (EX_CONFIG, choisi pour ne pas se confondre avec le code d'une commande configurée), que les skills et `deliver-clean` comprennent comme « rien à faire ».
 
@@ -106,7 +108,8 @@ Les commandes du projet passent par `deliver-run`, lancé à la racine du worktr
 4. Commandes, conventions, préfixes de branche : détectés ou demandés, valeurs actuelles en défaut.
 5. Écriture du fichier après accord sur le diff affiché, puis `deliver-config check` et `deliver-status --check`.
 6. Réglages locaux de la boucle, s'ils diffèrent des valeurs partagées : `.claude/deliver.local.json` écrit après accord, et sa ligne proposée au `.gitignore` s'il n'est pas ignoré.
-7. Permissions et refus proposés pour `.claude/settings.json`, écrits après accord.
+7. Sessions de livraison : compte machine, son jeton, règles du dépôt, faits par l'humain sur GitHub (la session de setup ne touche ni aux membres ni aux réglages du dépôt) ; utilisateur système dédié ou bac à sable ; clé `session` écrite après accord ; essai par une session courte lancée avec le fichier de `deliver-session settings`, qui tente ce que les règles doivent refuser.
+8. Permissions et refus proposés pour `.claude/settings.json`, écrits après accord.
 
 ## `/deliver:prepare`
 
@@ -121,6 +124,35 @@ Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché,
 ## Hook
 
 `hooks/guard.sh` (PreToolUse, Bash) ne s'applique que si la racine Git du `cwd` de l'appel est un worktree `…/.claude/worktrees/deliver-*`. Il y refuse (code 2) le push forcé, miroir ou qui supprime une branche distante (toute grappe d'options courtes qui contient `f` ou `d`, `--force*`, `--mirror`, `--delete`, `--prune` et leurs abréviations, refspec `+…` ou `:…`), `git reset --hard` (et `--h`, `--ha`, `--har`), `git clean -f` (grappe qui contient `f`, `--force` et ses abréviations) et `gh pr merge`, options entre `pr` et `merge` comprises (`gh pr --repo a/b merge 5`). Hors d'un tel worktree, rien n'est bloqué.
+
+## Modèle de menace
+
+Une session de livraison lit des issues et des commentaires écrits par d'autres, et tourne sans surveillance : une injection de prompt peut la détourner. Ce qu'elle doit ne jamais pouvoir faire, même détournée : fusionner, pousser sur la branche par défaut, supprimer une branche distante, changer les réglages du dépôt, et mettre la main sur les identifiants de l'humain.
+
+Ce qu'une session peut faire, par défaut : tout ce que peut l'utilisateur système qui la lance. Elle a son jeton `gh` (scopes `repo` et `project`, souvent administrateur du dépôt), le lit sur le disque ou par `gh auth token`, a ses clés et son agent SSH. `hooks/guard.sh` et les refus de permissions ne filtrent que des formes de commandes : `gh api -X PUT …/pulls/N/merge` ou un script les contourne.
+
+Constats qui fixent la conception :
+
+- Aucune portée de jeton n'empêche de fusionner : pousser une branche (`Contents: write`, scope `repo`) suffit pour fusionner une PR, pousser sur la branche par défaut et supprimer une branche. Seules les règles du dépôt l'empêchent, et elles ne retiennent pas qui peut les contourner : un administrateur, donc tout jeton d'un administrateur. Il faut une autre identité.
+- Un jeton restreint donné à une session qui tourne sous l'utilisateur de l'humain ne protège rien seul : la session retrouve le jeton complet sur le disque. Il faut aussi l'isoler de ses identifiants.
+- Un proxy local qui garde le jeton (l'option 2 de l'issue d'origine) ne cache rien de plus sous le même utilisateur système, qui peut lire les fichiers du proxy, et demanderait un serveur HTTP ou un relais de commandes, hors de la règle « shell seulement ». Écarté.
+
+Ce qui l'en empêche, en trois verrous, chacun nécessaire :
+
+1. **Identité restreinte** : un compte machine, collaborateur du dépôt avec le rôle `Write` et membre du board ; son jeton (`session.tokenCommand`) est le seul que reçoit la session. Le rôle `Write` ne change pas les réglages du dépôt.
+2. **Règles du dépôt** : rulesets actifs, contournables par les administrateurs seuls. Branche par défaut : mise à jour (donc fusion), poussée forcée et suppression réservées ; toutes les branches : suppression réservée. Le compte machine pousse ses branches et ouvre ses PR ; l'humain fusionne en contournant les règles. Une approbation obligatoire ne suffirait pas : le rôle `Write` fusionne une PR approuvée, et la boucle relance une session sur une approbation commentée.
+3. **Isolation sur la machine** :
+   - un utilisateur système dédié à la boucle, avec son clone, `gh` connecté au compte machine et sa connexion à Claude : les identifiants de l'humain ne sont pas là. Isolation complète, recommandée ;
+   - sinon, le bac à sable de Claude Code par `session.settings` : lecture refusée de `~/.config/gh`, `~/.ssh`, `~/.git-credentials` aux commandes, sans échappatoire (`allowUnsandboxedCommands: false`) ; mêmes refus `Read` pour les outils de fichiers ; refus `Edit` sur ce que lancent ensuite l'humain ou la boucle hors du bac à sable (réglages des sessions, `deliver.json`, réglages Claude du dépôt et des worktrees, hooks et configuration Git, fichiers de démarrage du shell) ; écriture des commits permise dans le dossier Git du dépôt principal, sauf ses hooks et sa configuration. Défense en profondeur seulement : les outils d'écriture de fichiers ne sont pas dans le bac à sable, et un chemin oublié dans les refus reste une porte de sortie.
+
+Le fichier de réglages des sessions vit hors du dépôt (`${XDG_STATE_HOME:-~/.local/state}/deliver/<dépôt>-<empreinte>/settings.json`, privé) : les sessions écrivent dans le dossier Git du dépôt principal, et une session ne doit pas pouvoir changer les réglages de sa prochaine reprise. Il est réécrit avant chaque passage qui lance ou reprend une session, et supprimé quand `session` disparaît. Le jeton passe par l'environnement, jamais par les arguments d'un processus ; dans la session, `gh` lit un dossier de configuration vide à part, et `git` pousse par HTTPS avec ce jeton, jamais par SSH.
+
+Ce qui reste hors de ces verrous, à la charge de l'humain :
+
+- **Commandes de la boucle** : `reviewUrl` et `teardown` tournent dans la boucle, avec les droits de l'humain. Elles ne doivent lancer que des scripts du dépôt principal, protégés en écriture, jamais du code du worktree, que la session peut réécrire.
+- **CI** : une branche poussée par le compte machine déclenche les workflows du dépôt sur du code écrit par la session, avec les secrets que ces workflows reçoivent. Les secrets qui donnent plus que le compte machine vont dans des environnements protégés, réservés à la branche par défaut.
+- **Jeton du compte machine** : lisible par la session (environnement, fichier de réglages). Sa portée est celle du compte : un dépôt, le board, le rôle `Write`. Une session détournée peut commenter, ouvrir des PR, pousser des branches et déplacer des cartes : c'est le travail de la livraison, et rien ne fusionne sans l'humain.
+- **Sessions lancées à la main** : `/deliver:manual` sans `--auto` tourne dans la session de l'humain, avec ses droits, sous ses yeux.
 
 ## Tests
 
