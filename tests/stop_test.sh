@@ -103,6 +103,8 @@ test_delivery_without_session_is_handed_back() {
     assert_not_contains "$(stub_log)" "gh issue view 69" "69 : le travail d'un humain"
     assert_not_contains "$(stub_log)" "gh issue view 70" "70 : rien de lancé"
     assert_contains "$output" "#68 : sans session, issue en « Needs human »" "compte rendu"
+    assert_contains "$(stub_log)" "elle n'avait plus de session" "commentaire fidèle"
+    assert_not_contains "$(stub_log)" "sa session est arrêtée" "aucune session arrêtée annoncée"
 }
 
 test_delivery_with_an_open_session_is_not_handed_back() {
