@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# The overview of the machine that /deliver:status shows, from any directory.
+# Read only: what each repository does comes from the dry run of the worker
+# (deliver-tick --overview), never from a triage of its own; this only sorts its
+# lines by repository and adds the links a reader needs.
+
+if [ "$#" -ne 0 ]; then
+    echo "usage : deliver-overview" >&2
+    exit 1
+fi
+
+# The inbox first: the dry run works on a copy, but a pass may follow it.
+inbox=$("$DELIVER_BIN/deliver-inbox" list 2>&1) || inbox="inbox illisible : $inbox"
+tick=$("$DELIVER_BIN/deliver-tick" --overview 2>&1 9>&-) || true
+TICK_LINES=()
+while IFS= read -r line; do
+    [ -n "$line" ] && TICK_LINES+=("$line")
+done <<< "$tick"
+USED=()
+for i in "${!TICK_LINES[@]}"; do
+    USED+=(0)
+done
+ceiling=$(sed -n 's/^plafond : //p' <<< "$tick" | head -n 1)
+
+# ---------------------------------------------------------------------------
+# Machine.
+
+echo "Machine"
+pause=$(global_pause_file)
+when="au prochain passage"
+if [ -e "$pause" ]; then
+    when="au premier passage après la reprise"
+    since=$(pause_since "$pause")
+    echo "  pause : oui${since:+, depuis $since} ($pause ; /deliver:auto resume pour reprendre)"
+else
+    echo "  pause : non"
+fi
+machine_errors=$(machine_config_errors)
+max=""
+interval=""
+if [ -z "$machine_errors" ] && load_machine_config 2> /dev/null; then
+    max=${AUTO_DELIVER_MAX:-$(machine_get .loop.maxParallel)}
+    interval=$(machine_get .loop.interval)
+fi
+if [ -n "$ceiling" ]; then
+    echo "  plafond : $ceiling livraisons en cours"
+else
+    echo "  plafond : ?/${max:-?} (livraisons en cours non lues)"
+fi
+if [ -n "$machine_errors" ]; then
+    while IFS= read -r line; do
+        echo "  configuration invalide : $line"
+    done <<< "$machine_errors"
+else
+    echo "  rythme : $interval"
+fi
+
+# ---------------------------------------------------------------------------
+# Repositories.
+
+# What follows the line of an issue waiting for a human: the link of the last
+# comment that handed it over (a pause, a stalled or an emergency stop).
+handover_link() {
+    local path="$1" name="$2" number="$3" comments link
+    if ! comments=$(cd "$path" && gh issue view "$number" --repo "$name" --json comments 2> /dev/null 9>&-); then
+        echo ", lien de la question illisible"
+        return
+    fi
+    link=$(jq -r '[.comments[]? | select(type == "object") | (.body // "" | tostring | capture("^\\s*<!-- deliver:(?<kind>pause|stalled|stopped) -->")) as $m
+        | "\($m.kind)\t\(.url // "")"] | last // empty' <<< "$comments" 2> /dev/null) || link=""
+    case "${link%%$'\t'*}" in
+        pause) echo ", question : ${link#*$'\t'}" ;;
+        stalled) echo ", blocage : ${link#*$'\t'}" ;;
+        stopped) echo ", arrêt d'urgence : ${link#*$'\t'}" ;;
+        *) echo ", sans commentaire de pause" ;;
+    esac
+}
+
+# What follows the line of an issue in review: the open PR of its worktree.
+pr_link() {
+    local path="$1" name="$2" number="$3" branch prs url
+    if ! branch=$(git -C "$path/.claude/worktrees/deliver-$number" rev-parse --abbrev-ref HEAD 2> /dev/null) \
+        || ! prs=$(cd "$path" && gh pr list --repo "$name" --head "$branch" --state open --limit 1 --json url 2> /dev/null 9>&-); then
+        echo ", PR illisible"
+        return
+    fi
+    url=$(jq -r 'if type == "array" then (.[0].url // empty) else empty end' <<< "$prs" 2> /dev/null) || url=""
+    if [ -n "$url" ]; then
+        echo ", PR : $url"
+    else
+        echo ", aucune PR ouverte"
+    fi
+}
+
+# The line of the dry run ($1) about a repository ($2), without its name, or
+# nothing when it is about another one.
+line_of() {
+    local line name
+    line=$(lowercase "$1")
+    name=$(lowercase "$2")
+    case "$line" in
+        "$name#"*) echo "${1:${#2}}" ;;
+        "$name "*) local rest="${1:${#2}}"; rest=${rest# }; echo "${rest#: }" ;;
+        "passage annulé pour $name : board illisible"*) echo "board illisible : issues non lues ($SCOPE_HINT)" ;;
+    esac
+}
+
+# The lines of an action the dry run only plans (a launch, a resume, a stop, an
+# item dropped from the inbox).
+PLANNED='(lancée|lancé|reprise|arrêtée|supprimé)([ ,(]|$)'
+
+registered=$(registry_lines)
+attach=0
+if [ -z "$registered" ]; then
+    echo
+    echo "Aucun dépôt inscrit ($(registry_file)) : lance /deliver:auto dans un dépôt configuré pour l'inscrire."
+    for i in "${!TICK_LINES[@]}"; do
+        case "${TICK_LINES[i]}" in
+            "aucun dépôt suivi"*) USED[i]=1 ;;
+        esac
+    done
+fi
+while IFS=$'\t' read -r path name; do
+    [ -n "$path" ] || continue
+    state=$(registry_state "$path")
+    if [ "$state" = suivi ] && AUTO_DELIVER_ROOT=$path pause_notice > /dev/null 2>&1; then
+        state="en pause d'urgence"
+    fi
+    echo
+    echo "$name ($path) : $state"
+    said=0
+    for i in "${!TICK_LINES[@]}"; do
+        [ "${USED[i]}" -eq 0 ] || continue
+        rest=$(line_of "${TICK_LINES[i]}" "$name")
+        [ -n "$rest" ] || continue
+        USED[i]=1
+        # The state above says it already.
+        case "$state:$rest" in
+            ignoré*:ignoré* | "non suivi"*:ignoré*) continue ;;
+        esac
+        if [[ "$rest" =~ $PLANNED ]]; then
+            rest="$rest ($when)"
+        fi
+        if [[ "$rest" =~ ^#([0-9]+)\ en\ pause ]]; then
+            rest="$rest$(handover_link "$path" "$name" "${BASH_REMATCH[1]}")"
+        elif [[ "$rest" =~ ^#([0-9]+)\ en\ revue ]]; then
+            rest="$rest$(pr_link "$path" "$name" "${BASH_REMATCH[1]}")"
+        fi
+        case "$rest" in
+            *"(session "*) attach=1 ;;
+        esac
+        echo "  $rest"
+        said=1
+    done
+    if [ "$said" -eq 0 ] && [ "$state" = suivi ]; then
+        if [ -n "$ceiling" ]; then
+            echo "  rien en cours"
+        else
+            echo "  issues non lues (voir Autres messages)"
+        fi
+    fi
+done <<< "$registered"
+
+# ---------------------------------------------------------------------------
+# Inbox, then what the dry run said about no repository.
+
+echo
+echo "Inbox"
+if [ -z "$inbox" ]; then
+    echo "  vide"
+else
+    while IFS= read -r line; do
+        echo "  ${line//$'\t'/  }"
+    done <<< "$inbox"
+fi
+
+others=()
+for i in "${!TICK_LINES[@]}"; do
+    [ "${USED[i]}" -eq 0 ] || continue
+    case "${TICK_LINES[i]}" in
+        "plafond : "*) continue ;;
+    esac
+    others+=("${TICK_LINES[i]}")
+done
+if [ "${#others[@]}" -gt 0 ]; then
+    echo
+    echo "Autres messages"
+    printf '  %s\n' "${others[@]}"
+fi
+
+if [ "$attach" -eq 1 ]; then
+    echo
+    echo "Pour ouvrir une session : claude attach <id>."
+fi
