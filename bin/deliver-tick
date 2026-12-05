@@ -43,10 +43,6 @@ if ! sessions=$(sessions_json); then
     echo "passage annulé : « claude agents --json » a échoué ou n'a pas rendu une liste." >&2
     exit 1
 fi
-# `claude agents` lists every session of the machine: keep those of this
-# repository only, so that another repository's loop never matches, counts or
-# stops them by their `deliver #N` name.
-sessions=$(jq -c --arg root "$root" '[.[] | select(.cwd == $root or (.cwd | startswith($root + "/")))]' <<< "$sessions")
 
 worktrees_prefix="$root/.claude/worktrees/deliver-"
 
