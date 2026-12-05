@@ -354,7 +354,7 @@ collect_boards() {
         owner=$(jq -r .owner <<< "$board")
         number=$(jq -r .number <<< "$board")
         field=$(jq -r .field <<< "$board")
-        repos=$(jq -r '[.repos[].name] | join(",")' <<< "$board")
+        repos=$(jq -r '[.repos[].name] | sort | join(",")' <<< "$board")
         filter="is:issue is:open repo:$repos"
         if ! items=$(board_items "$owner" "$number" "$field" "$filter"); then
             echo "lecture du projet $number de $owner en échec ou réponse inattendue ($SCOPE_HINT)" >&2

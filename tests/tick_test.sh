@@ -1391,4 +1391,317 @@ test_token_command_is_not_run_without_launch() {
     [ ! -e "$STUB_DIR/token.ran" ] || fail "commande du jeton lancée sans lancement"
 }
 
+
+# ---------------------------------------------------------------------------
+# Several repositories on one machine.
+
+# other_repo [<owner/repo>] [<board owner> <board number>]: a second
+# repository, configured and registered, at $SANDBOX/other.
+other_repo() {
+    local name="${1:-globex/gadgets}" owner="${2:-acme}" number="${3:-7}"
+    git init -q -b main "$SANDBOX/other"
+    git -C "$SANDBOX/other" config user.email test@example.test
+    git -C "$SANDBOX/other" config user.name Test
+    echo seed > "$SANDBOX/other/README"
+    printf '/.claude/worktrees/\n/.claude/deliver.json\n' > "$SANDBOX/other/.gitignore"
+    git -C "$SANDBOX/other" add README .gitignore
+    git -C "$SANDBOX/other" commit -q -m seed
+    mkdir -p "$SANDBOX/other/.claude" "$XDG_CONFIG_HOME/deliver"
+    jq --arg owner "$owner" --argjson number "$number" '.board.owner = $owner | .board.number = $number' "$CONFIG" > "$SANDBOX/other/.claude/deliver.json"
+    printf '%s\t%s\n' "$SANDBOX/other" "$name" >> "$XDG_CONFIG_HOME/deliver/repos"
+}
+
+# board <number:column:repo>...: the items of the board, for every repository.
+board() {
+    local nodes=() spec number column repository
+    for spec in "$@"; do
+        IFS=: read -r number column repository <<< "$spec"
+        nodes+=("$(item_node "$number" "$column" "$repository")")
+    done
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "${nodes[@]}")"
+}
+
+test_issues_of_two_repositories_are_delivered() {
+    local output
+    other_repo
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "premier dépôt"
+    assert_contains "$output" "globex/gadgets#5 lancée" "second dépôt"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$SANDBOX/main" "lancée dans son dépôt"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-5 -n deliver gadgets#5 --permission-mode auto --remote-control deliver gadgets#5 /deliver:manual --auto #5 @$SANDBOX/other" "lancée dans l'autre dépôt"
+}
+
+test_a_shared_board_is_read_once() {
+    other_repo
+    board "68:Ready:acme/widgets"
+    "$TICK" > /dev/null
+    assert_eq "1" "$(grep -c -- '-f filter=is:issue is:open' "$STUB_LOG")" "une seule lecture"
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets,globex/gadgets")" "filtre des deux dépôts"
+}
+
+test_each_board_is_read_for_its_repositories() {
+    other_repo globex/gadgets globex 9
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets"
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:acme/widgets")" "board du premier dépôt"
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:globex/gadgets" Status globex 9)" "board du second dépôt"
+}
+
+test_global_ceiling_takes_repositories_in_turn() {
+    local output
+    machine_max 2
+    other_repo
+    board "68:Ready:acme/widgets" "69:Ready:acme/widgets" "5:Ready:globex/gadgets" "6:Ready:globex/gadgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "premier du premier dépôt"
+    assert_contains "$output" "globex/gadgets#5 lancée" "premier du second dépôt"
+    assert_contains "$output" "acme/widgets#69 en attente (plafond)" "plafond global"
+    assert_contains "$output" "globex/gadgets#6 en attente (plafond)" "plafond global, second dépôt"
+}
+
+test_sessions_of_every_repository_count_toward_the_global_ceiling() {
+    local output
+    machine_max 2
+    other_repo
+    board "68:Ready:acme/widgets" "69:Ready:acme/widgets" "1:In progress:globex/gadgets"
+    sessions "$(named_session a1 "$SANDBOX/other" "deliver gadgets#1" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "globex/gadgets#1 en cours (session a1)" "session de l'autre dépôt"
+    assert_contains "$output" "acme/widgets#68 lancée" "une place restante"
+    assert_contains "$output" "acme/widgets#69 en attente (plafond)" "plafond atteint"
+}
+
+test_repository_ceiling_holds_under_the_global_one() {
+    local output
+    machine_max 3
+    other_repo
+    printf '%s\n' '{"loop": {"maxParallel": 1}}' > "$SANDBOX/main/.claude/deliver.local.json"
+    board "68:Ready:acme/widgets" "69:Ready:acme/widgets" "5:Ready:globex/gadgets" "6:Ready:globex/gadgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "premier"
+    assert_contains "$output" "acme/widgets#69 en attente (plafond)" "plafond du dépôt"
+    assert_contains "$output" "globex/gadgets#5 lancée" "autre dépôt"
+    assert_contains "$output" "globex/gadgets#6 lancée" "place globale restante"
+}
+
+test_paused_repository_leaves_the_others_running() {
+    local output
+    other_repo
+    echo "2026-12-05T09:00:00Z" > "$SANDBOX/main/.git/deliver.paused"
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets : boucle en pause" "pause du dépôt"
+    assert_not_contains "$output" "acme/widgets#68" "rien dans le dépôt en pause"
+    assert_contains "$output" "globex/gadgets#5 lancée" "l'autre dépôt livre"
+    assert_contains "$(stub_log)" "$(items_call "is:issue is:open repo:globex/gadgets")" "board lu pour l'autre dépôt seulement"
+}
+
+test_machine_pause_does_nothing() {
+    local output code=0
+    other_repo
+    "$BIN_DIR/deliver-pause" on > /dev/null
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets"
+    output=$("$TICK") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$output" "machine en pause depuis" "pause annoncée"
+    assert_eq "" "$(stub_log)" "aucun appel"
+}
+
+test_unreadable_board_leaves_the_other_boards_running() {
+    local output code=0
+    other_repo globex/gadgets globex 9
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 Ready acme/widgets)")"
+    stub_exit gh.api-graphql.2 1
+    output=$("$TICK" 2>&1) || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "lecture du projet 9 de globex en échec" "board illisible"
+    assert_contains "$output" "acme/widgets#68 lancée" "l'autre board livre"
+}
+
+test_repository_without_config_is_not_followed() {
+    local output
+    other_repo
+    rm "$SANDBOX/other/.claude/deliver.json"
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets"
+    "$BIN_DIR/deliver-inbox" add globex/gadgets 5 webhook
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "dépôt suivi"
+    assert_not_contains "$output" "gadgets#5 lancée" "dépôt sans configuration"
+    assert_contains "$output" "globex/gadgets : dépôt non suivi, 1 élément(s) de l'inbox supprimé(s)" "élément supprimé"
+    [ ! -e "$XDG_STATE_HOME/deliver/inbox/globex__gadgets__5" ] || fail "élément gardé"
+}
+
+test_missing_repository_is_reported() {
+    local output
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\t%s\n' "$SANDBOX/gone" "globex/gone" >> "$XDG_CONFIG_HOME/deliver/repos"
+    issues 68
+    output=$("$TICK")
+    assert_contains "$output" "globex/gone ignoré : dépôt absent ($SANDBOX/gone), deliver-repos remove globex/gone pour l'oublier" "dépôt absent"
+    assert_contains "$output" "acme/widgets#68 lancée" "l'autre dépôt livre"
+}
+
+test_no_repository_followed_says_so() {
+    local output
+    rm "$CONFIG"
+    output=$(cd "$SANDBOX" && unset AUTO_DELIVER_ROOT && "$TICK")
+    assert_contains "$output" "aucun dépôt suivi" "compte rendu"
+    assert_eq "" "$(stub_log)" "aucun appel"
+}
+
+test_tick_registers_its_repository() {
+    issues
+    "$TICK" > /dev/null
+    assert_eq "$SANDBOX/main	acme/widgets" "$(cat "$XDG_CONFIG_HOME/deliver/repos")" "dépôt inscrit"
+    "$TICK" > /dev/null
+    assert_eq "1" "$(grep -c 'gh repo view' "$STUB_LOG")" "nom lu une seule fois"
+}
+
+test_tick_runs_from_any_directory() {
+    local output
+    issues 68
+    "$BIN_DIR/deliver-repos" add "$SANDBOX/main" > /dev/null
+    output=$(cd / && unset AUTO_DELIVER_ROOT && "$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "dépôt inscrit livré"
+}
+
+test_dry_run_registers_nothing() {
+    local output
+    issues 68
+    output=$("$TICK" --dry-run)
+    assert_contains "$output" "[essai] acme/widgets#68 lancée" "dépôt courant pris en compte"
+    [ ! -e "$XDG_CONFIG_HOME/deliver/repos" ] || fail "registre écrit à l'essai"
+    [ ! -e "$XDG_STATE_HOME/deliver/inbox/acme__widgets__68" ] || fail "inbox écrite à l'essai"
+}
+
+test_item_from_another_source_reads_its_column() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page)"
+    stub_output gh.api-graphql.2 '{"data":{"repository":{"issue":{"state":"OPEN","projectItems":{"nodes":[{"project":{"number":3,"owner":{"login":"acme"}},"fieldValueByName":{"name":"In review"}},{"project":{"number":7,"owner":{"login":"ACME"}},"fieldValueByName":{"name":"Ready"}}]}}}}}'
+    "$BIN_DIR/deliver-inbox" add acme/widgets 68 webhook
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "-f owner=acme -f name=widgets -F number=68 -f field=Status" "relecture ciblée"
+    assert_contains "$output" "acme/widgets#68 lancée" "colonne relue"
+    [ ! -e "$XDG_STATE_HOME/deliver/inbox/acme__widgets__68" ] || fail "élément gardé"
+}
+
+test_closed_item_from_another_source_is_left_alone() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page)"
+    stub_output gh.api-graphql.2 '{"data":{"repository":{"issue":{"state":"CLOSED","projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"acme"}},"fieldValueByName":{"name":"Ready"}}]}}}}}'
+    "$BIN_DIR/deliver-inbox" add acme/widgets 68 webhook
+    output=$("$TICK")
+    assert_not_contains "$output" "#68" "issue fermée"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_unreadable_column_keeps_the_item() {
+    local output
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page)"
+    stub_exit gh.api-graphql.2 1
+    "$BIN_DIR/deliver-inbox" add acme/widgets 68 webhook
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 : lecture de sa colonne en échec" "compte rendu"
+    [ -f "$XDG_STATE_HOME/deliver/inbox/acme__widgets__68" ] || fail "élément perdu"
+}
+
+test_item_left_in_processing_is_taken_back() {
+    issues 68
+    mkdir -p "$XDG_STATE_HOME/deliver/inbox/processing"
+    echo "2026-12-05T09:00:00Z webhook" > "$XDG_STATE_HOME/deliver/inbox/processing/acme__widgets__69"
+    stub_output gh.api-graphql.2 '{"data":{"repository":{"issue":{"state":"OPEN","projectItems":{"nodes":[{"project":{"number":7,"owner":{"login":"acme"}},"fieldValueByName":{"name":"Ready"}}]}}}}}'
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 Ready)")"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "issue du balayage"
+    assert_contains "$output" "acme/widgets#69 lancée" "élément repris"
+    assert_eq "" "$(ls -A "$XDG_STATE_HOME/deliver/inbox/processing")" "processing vidé"
+}
+
+test_inbox_is_emptied_once_looked_at() {
+    issues 68 "69:Needs human" "70:Done"
+    "$TICK" > /dev/null
+    assert_eq "" "$(find "$XDG_STATE_HOME/deliver/inbox" -type f)" "inbox vide"
+}
+
+test_new_session_name_counts_as_running() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/main" "deliver widgets#68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 en cours (session a1)" "session reconnue"
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de second lancement"
+}
+
+test_new_name_of_another_repository_is_not_this_issue() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/main" "deliver gadgets#68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "autre nom ignoré"
+}
+
+test_done_issue_with_a_worktree_is_swept_for_the_cleanup() {
+    local worktree
+    worktree=$(add_worktree deliver-90)
+    stub_repo
+    stub_output gh.api-graphql "$(items_page "$(item_node 90 Done)")"
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "$(items_call 'is:issue repo:acme/widgets "Status":"Done"')" "issues terminées lues"
+}
+
+test_repository_lock_held_elsewhere_keeps_its_items() {
+    local output
+    other_repo
+    board "68:Ready:acme/widgets" "5:Ready:globex/gadgets"
+    exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
+    flock -n 8
+    output=$("$TICK")
+    exec 8>&-
+    assert_contains "$output" "acme/widgets : passage déjà en cours dans ce dépôt" "dépôt verrouillé"
+    assert_contains "$output" "globex/gadgets#5 lancée" "l'autre dépôt livre"
+    [ -f "$XDG_STATE_HOME/deliver/inbox/acme__widgets__68" ] || fail "élément perdu"
+}
+
+test_machine_settings_set_the_global_ceiling() {
+    local output
+    machine_max 1
+    issues 68 69
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "68"
+    assert_contains "$output" "acme/widgets#69 en attente (plafond)" "69"
+}
+
+test_ceiling_env_overrides_the_machine_settings() {
+    local output
+    machine_max 1
+    issues 68 69
+    output=$(AUTO_DELIVER_MAX=2 "$TICK")
+    assert_contains "$output" "acme/widgets#69 lancée" "plafond de la variable"
+}
+
+test_shared_file_ceiling_is_ignored() {
+    local output
+    config_set '.loop.maxParallel = 1'
+    issues 68 69
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#69 lancée" "plafond du fichier partagé ignoré"
+}
+
+test_invalid_machine_settings_abort_the_pass() {
+    local output code=0
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    echo '{"loop": {"maxParallel": 0}}' > "$XDG_CONFIG_HOME/deliver/config.json"
+    issues 68
+    output=$("$TICK" 2>&1) || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "configuration de la machine invalide" "message"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
+}
+
 run_tests
