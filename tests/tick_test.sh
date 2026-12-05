@@ -917,7 +917,7 @@ test_delivery_session_settings_without_token() {
     issues 68
     "$TICK" > /dev/null
     assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver #68" "lancement avec les réglages"
-    assert_eq '{"sandbox":{"enabled":true}}' "$(jq -c . "$file")" "réglages seuls"
+    assert_eq '{"sandbox":{"enabled":true,"failIfUnavailable":true}}' "$(jq -c . "$file")" "réglages seuls"
 }
 
 test_resumed_session_gets_the_settings_file() {
@@ -965,6 +965,33 @@ test_review_touch_up_is_not_reported_launched_without_token() {
     assert_not_contains "$output" "retouche lancée" "pas de retouche annoncée"
     assert_contains "$output" "jeton des sessions illisible (session.tokenCommand : code de sortie 4)" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucune retouche"
+}
+
+test_enabled_sandbox_must_be_available() {
+    local file
+    write_local '{"session": {"settings": {"sandbox": {"enabled": true}}}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "true" "$(jq -r .sandbox.failIfUnavailable "$file")" "session refusée sans bac à sable en état de marche"
+}
+
+test_sandbox_availability_choice_is_kept() {
+    local file
+    write_local '{"session": {"settings": {"sandbox": {"enabled": true, "failIfUnavailable": false}}}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "false" "$(jq -r .sandbox.failIfUnavailable "$file")" "choix explicite gardé"
+}
+
+test_disabled_sandbox_is_left_alone() {
+    local file
+    write_local '{"session": {"tokenCommand": "echo tok"}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "null" "$(jq -c .sandbox "$file")" "pas de bac à sable ajouté"
 }
 
 test_session_environment_overrides_the_given_one() {

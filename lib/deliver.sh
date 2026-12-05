@@ -176,7 +176,10 @@ session_settings_path() {
 # an empty configuration folder of its own instead of the human's, and git goes
 # through HTTPS with gh's credential helper, never through SSH nor the human's
 # SSH agent, so that both act with that token. The token goes through the
-# environment, never a process's arguments. Prints why on failure.
+# environment, never a process's arguments. An enabled sandbox must work: by
+# default Claude Code runs the commands without it when a dependency is missing,
+# and a background session would warn no one; the session refuses to start
+# instead, unless session.settings says otherwise. Prints why on failure.
 write_session_settings() {
     local file="$1" dir command errors token status reason temporary
     dir=$(dirname "$file")
@@ -207,6 +210,9 @@ write_session_settings() {
         return 1
     fi
     if ! DELIVER_SESSION_TOKEN="$token" DELIVER_SESSION_GH="$dir/gh" jq '.session.settings // {}
+        | if (try .sandbox.enabled catch null) == true and (.sandbox | has("failIfUnavailable") | not) then
+            .sandbox.failIfUnavailable = true
+          else . end
         | if env.DELIVER_SESSION_TOKEN != "" then
             .env = ((.env // {}) + {
                 GH_TOKEN: env.DELIVER_SESSION_TOKEN,
