@@ -95,7 +95,7 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `loop.interval` | non | `5m` | intervalle de `/loop` (`\d+[smhd]`) |
 | `loop.maxParallel` | non | `2` | nombre maximal de livraisons actives |
 | `loop.stallMinutes` | non | `45` | minutes sans activité avant qu'une session soit déclarée bloquée |
-| `memory.tidyDays` | non | `7` | jours entre deux tris de la mémoire des livraisons lancés par la boucle |
+| `memory.tidyDays` | non | `7` | jours entre deux tris de la mémoire des livraisons lancés par la boucle, de 1 à 3650 |
 | `commands.verify` | oui | | vérification complète avant la PR |
 | `commands.worktreeSetup` | non | | préparation d'un nouveau worktree |
 | `commands.resume` | non | | remise en route d'un worktree existant |

@@ -123,10 +123,13 @@ test_tidy_is_due_after_the_configured_days() {
     config_set '.memory.tidyDays = 10'
     "$MEMORY" due
     assert_eq "1" "$?" "plafond de dix jours"
-    config_set '.memory.tidyDays = 1000000000000000'
+    config_set '.memory.tidyDays = 3650'
     "$MEMORY" tidied
     "$MEMORY" due
-    assert_eq "1" "$?" "très grand délai : pas de débordement"
+    assert_eq "1" "$?" "plus grand délai permis : pas dû juste après le tri"
+    rm "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "plus grand délai permis, jamais triée : dû"
     config_set '.memory.tidyDays = 0'
     "$MEMORY" due 2> /dev/null
     assert_eq "2" "$?" "configuration invalide : erreur, pas « rien à trier »"

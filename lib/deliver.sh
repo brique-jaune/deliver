@@ -41,7 +41,7 @@ check(.board.statusField; name; "board.statusField : chaîne non vide sans guill
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
 (loop_keys[] as $key | loop_error($key; at(.loop[$key]))),
 check(.memory; type == "object"; "memory : objet attendu"),
-check(.memory.tidyDays; positive; "memory.tidyDays : entier positif attendu"),
+check(.memory.tidyDays; positive and . <= 3650; "memory.tidyDays : entier de 1 à 3650 attendu"),
 check(.commands; type == "object"; "commands : objet attendu"),
 check(.commands.verify; filled; "commands.verify : commande obligatoire, chaîne non vide attendue"),
 (.commands | objects | to_entries[] | select(.key != "verify" and (.value | type) != "string") | "commands.\(.key) : chaîne attendue"),

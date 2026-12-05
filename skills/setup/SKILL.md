@@ -61,7 +61,7 @@ Puis les autres clés :
 - `taskWorktreeLinks` : chemins (dépendances installées, par exemple) liés par lien symbolique du worktree de livraison vers les worktrees de tâche des sous-agents, jamais commités.
 - `branchPrefixes` : types de branche permis (défaut `feat`, `fix`, `chore`, `docs`, `refactor`).
 - `loop` : `interval` (format de `/loop`, défaut `5m`), `maxParallel` (livraisons simultanées, défaut `2`), `stallMinutes` (minutes sans activité avant de passer une session dans la colonne du rôle `needsHuman`, défaut `45`). Ce sont les valeurs partagées par l'équipe ; chacun peut les remplacer pour sa machine à l'étape 6.
-- `memory` : `tidyDays` (jours entre deux tris de la mémoire des livraisons lancés par la boucle, défaut `7`).
+- `memory` : `tidyDays` (jours entre deux tris de la mémoire des livraisons lancés par la boucle, de 1 à 3650, défaut `7`).
 - `language` : `fr`, seule langue des textes.
 
 ## 5. Écrire `.claude/deliver.json`
