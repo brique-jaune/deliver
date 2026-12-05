@@ -65,6 +65,9 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.taskWorktreeLinks = [1]' "taskWorktreeLinks"
     assert_invalid '.branchPrefixes = {}' "branchPrefixes"
     assert_invalid '.language = 1' "language"
+    assert_invalid '.e2e = "false"' "e2e : booléen attendu (true ou false)"
+    assert_invalid '.e2e = 0' "e2e : booléen attendu"
+    assert_invalid '.e2e = null' "e2e : booléen attendu"
 }
 
 test_every_error_has_its_own_line() {
@@ -131,9 +134,34 @@ test_defaults_fill_missing_keys() {
     assert_eq '{"stallMinutes":45}' "$("$CONFIG_BIN" get '.loop | tojson')" "loop sans rythme ni plafond"
     assert_eq "7" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
     assert_eq "fr" "$("$CONFIG_BIN" get .language)" "language"
+    assert_eq "true" "$("$CONFIG_BIN" get .e2e)" "e2e"
     assert_eq "[]" "$("$CONFIG_BIN" get '.conventions | tojson')" "conventions"
     assert_eq "[]" "$("$CONFIG_BIN" get '.taskWorktreeLinks | tojson')" "taskWorktreeLinks"
     assert_eq '["feat","fix","chore","docs","refactor"]' "$("$CONFIG_BIN" get '.branchPrefixes | tojson')" "branchPrefixes"
+}
+
+test_e2e_switch_is_kept_as_written() {
+    local output
+    config_set '.e2e = false'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "false accepté"
+    assert_eq "false" "$("$CONFIG_BIN" get .e2e)" "false gardé, pas remplacé par le défaut"
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_contains "$output" 'e2e = false (dépôt)' "affichage de false"
+    config_set '.e2e = true'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "true accepté"
+    assert_eq "true" "$("$CONFIG_BIN" get .e2e)" "true"
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_contains "$output" 'e2e = true (dépôt)' "affichage de true"
+}
+
+test_e2e_switch_is_set_in_the_shared_file_only() {
+    local output
+    write_local '{"e2e": false}'
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "e2e : seules les clés loop et session se règlent localement" "message"
 }
 
 test_double_quotes_in_board_names_are_refused() {
@@ -345,6 +373,7 @@ test_show_lists_files_and_effective_values_with_their_origin() {
     assert_contains "$output" 'loop.stallMinutes = 30 (dépôt)' "loop du dépôt"
     assert_contains "$output" $'\nloop.maxParallel = 5 (local)' "plafond du dépôt"
     assert_contains "$output" 'memory.tidyDays = 7 (défaut)' "défaut de memory"
+    assert_contains "$output" 'e2e = true (défaut)' "défaut du test E2E"
     assert_contains "$output" 'conventions = ["AGENTS.md","docs/"] (dépôt)' "tableau"
     assert_contains "$output" 'commands.verify = "true" (dépôt)' "commande"
 }

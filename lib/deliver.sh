@@ -6,6 +6,7 @@ DELIVER_BIN="$(dirname "$DELIVER_LIB_DIR")/bin"
 DELIVER_SETUP_HINT="Lance /deliver:setup pour configurer ce dépôt."
 SCOPE_HINT="réseau, authentification ou scope project manquant : gh auth refresh -s project"
 
+# e2e is defaulted on its absence: //= would also replace an explicit false.
 DELIVER_DEFAULTS='
 .board = ((.board // {}) | if type == "object" then .statusField //= "Status" else . end)
 | .loop = ((.loop // {}) | if type == "object" then .stallMinutes //= 45 else . end)
@@ -14,7 +15,8 @@ DELIVER_DEFAULTS='
 | .conventions //= []
 | .taskWorktreeLinks //= []
 | .branchPrefixes //= ["feat", "fix", "chore", "docs", "refactor"]
-| .language //= "fr"'
+| .language //= "fr"
+| if has("e2e") then . else .e2e = true end'
 
 # The validation takes 7.0 or 1e1 for an integer, and jq prints a number as it
 # was written: every integer setting written otherwise is read back as a plain
@@ -72,6 +74,7 @@ check(.conventions; texts; "conventions : tableau de chaînes attendu"),
 check(.taskWorktreeLinks; texts; "taskWorktreeLinks : tableau de chaînes attendu"),
 check(.branchPrefixes; texts; "branchPrefixes : tableau de chaînes attendu"),
 check(.language; type == "string"; "language : chaîne attendue"),
+check(.e2e; type == "boolean"; "e2e : booléen attendu (true ou false)"),
 (select(has("session")) | "session : se règle dans .claude/deliver.local.json, jamais dans le fichier partagé")'
 
 DELIVER_LOCAL_VALIDATION="$DELIVER_RULES"'
