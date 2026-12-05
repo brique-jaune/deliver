@@ -66,7 +66,7 @@ Limites :
 - **Linux sans « linger »** : `systemd --user` s'arrête à la déconnexion ; `loginctl enable-linger $USER` garde le timer en marche. `deliver-timer check` le signale.
 - `launchd` (macOS) n'est pas pris en charge : `cron` s'y utilise s'il tourne, sinon `/loop`.
 
-Le verrou ne change pas : `deliver-tick` le prend lui-même, si bien qu'un `/deliver:auto tick` lancé à la main pendant un passage du timer sort aussitôt (« passage déjà en cours »). Les sessions de livraison que lance un passage survivent à sa fin (`KillMode=process`). `/deliver:auto stop` (`deliver-timer remove`) retire le timer du dépôt ; le service commun et le lanceur partent avec le dernier timer de la machine ; les sessions en cours continuent.
+Le verrou ne change pas : `deliver-tick` le prend lui-même, si bien qu'un `/deliver:auto tick` lancé à la main pendant un passage du timer sort aussitôt (« passage déjà en cours »). Les sessions de livraison que lance un passage survivent à sa fin (`KillMode=process`). `/deliver:auto stop` (`deliver-timer remove`) retire le timer du dépôt ; le service commun, le lanceur et les dossiers vides qu'avait créés l'installation partent avec le dernier timer de la machine, une crontab vidée est supprimée ; le fichier de comptes rendus de cron reste, pour être relu, et se supprime à la main ; les sessions en cours continuent.
 
 ## Configuration : `.claude/deliver.json`
 

@@ -63,6 +63,11 @@ case "$1" in
         cat > "$CRONTAB_FILE"
         echo "crontab - @$PWD" >> "$STUB_LOG"
         ;;
+    -r)
+        [ -f "$CRONTAB_FILE" ] || { echo "no crontab for test" >&2; exit 1; }
+        rm -f "$CRONTAB_FILE"
+        echo "crontab -r @$PWD" >> "$STUB_LOG"
+        ;;
 esac
 SCRIPT
     chmod +x "$SANDBOX/fakebin/crontab"
@@ -140,6 +145,7 @@ test_check_on_wsl_without_systemd_keeps_loop() {
     status=$?
     assert_eq "78" "$status" "code de sortie"
     assert_contains "$output" "systemd=true" "piste"
+    assert_not_contains "$output" "ni démon cron actif" "cron tourne, il n'est seulement pas proposé"
 }
 
 test_check_detects_wsl_by_interop_file() {
@@ -357,6 +363,7 @@ test_remove_last_timer_removes_shared_files() {
     "$TIMER" install > /dev/null
     output=$("$TIMER" remove)
     assert_contains "$output" "retiré" "compte rendu"
+    [ -e "$UNITS" ] && fail "dossier des unités vide gardé"
     [ -e "$UNITS/deliver-tick@.service" ] && fail "service commun gardé"
     [ -e "$HOME/.local/bin/deliver-tick-run" ] && fail "lanceur gardé"
 }
@@ -368,6 +375,15 @@ test_remove_cron_line() {
 */5 * * * * x # deliver-tick $ROOT"
     "$TIMER" remove > /dev/null
     assert_eq "0 1 * * * backup" "$(cat "$CRONTAB_FILE")" "ligne retirée, autre tâche gardée"
+}
+
+test_remove_only_cron_line_removes_the_crontab() {
+    timer_home
+    no_systemd
+    crontab_table "*/5 * * * * x # deliver-tick $ROOT"
+    "$TIMER" remove > /dev/null
+    [ -e "$CRONTAB_FILE" ] && fail "crontab vide gardée"
+    assert_contains "$(stub_log)" "crontab -r" "crontab supprimée"
 }
 
 test_remove_without_timer() {
@@ -385,13 +401,13 @@ test_status_systemd() {
     timer_home
     systemd_available
     "$TIMER" install > /dev/null
-    stub_output systemctl.show "Mon 2026-12-07 10:05:00 CET"
+    stub_output systemctl.list-timers "Mon 2026-12-07 10:05:00 CET 4min 12s Mon 2026-12-07 10:00:00 CET 47s ago deliver-tick@$INSTANCE.timer deliver-tick@$INSTANCE.service"
     stub_output systemctl.is-active active
     output=$("$TIMER" status)
     assert_eq "0" "$?" "code de sortie"
     assert_contains "$output" "systemd" "mode"
     assert_contains "$output" "5m" "intervalle"
-    assert_contains "$output" "2026-12-07 10:05:00" "prochain passage"
+    assert_contains "$output" "prochain passage : Mon 2026-12-07 10:05:00 CET" "prochain passage"
     assert_contains "$output" "journalctl --user -u 'deliver-tick@$INSTANCE.service'" "comptes rendus"
 }
 

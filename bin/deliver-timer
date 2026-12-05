@@ -59,8 +59,10 @@ available_mode() {
 }
 
 no_timer() {
-    echo "aucun timer système : ni systemd utilisateur (systemctl --user), ni démon cron actif. Garde /loop."
-    if on_wsl; then
+    if ! on_wsl; then
+        echo "aucun timer système : ni systemd utilisateur (systemctl --user), ni démon cron actif. Garde /loop."
+    else
+        echo "aucun timer système : systemd utilisateur (systemctl --user) ne répond pas. Garde /loop."
         echo "sous WSL, seul systemd fait tourner le timer : il s'active par [boot] systemd=true dans /etc/wsl.conf, puis wsl --shutdown depuis Windows."
     fi
     exit 78
@@ -157,6 +159,11 @@ write_crontab() {
     fi
     [ "$found" -eq 1 ] || [ -n "$new" ] || return 1
     [ -z "$new" ] || lines+=("$new")
+    # Nothing left: no crontab at all, as before the installation.
+    if [ "${#lines[@]}" -eq 0 ]; then
+        crontab -r
+        return
+    fi
     {
         for line in ${lines[@]+"${lines[@]}"}; do
             printf '%s\n' "$line"
@@ -188,6 +195,8 @@ remove_shared() {
         rm -f "$service_template"
         systemctl daemon-reload --user > /dev/null 2>&1 || true
     fi
+    # Folders that the installation may have created go once empty.
+    rmdir "$units_dir" "$(dirname "$units_dir")" > /dev/null 2>&1 || true
     if ! other_timers && ! other_cron_lines; then
         rm -f "$launcher"
     fi
@@ -380,7 +389,9 @@ status_timer() {
         next=""
         if systemd_ok; then
             state=$(systemctl is-active --user "$timer_unit" 2> /dev/null || true)
-            next=$(systemctl show --user -p NextElapseUSecRealtime --value "$timer_unit" 2> /dev/null || true)
+            # A monotonic timer has no NextElapseUSecRealtime: its next start is
+            # the date that leads its line of list-timers (weekday, day, time, zone).
+            next=$(systemctl list-timers --user --no-legend --no-pager "$timer_unit" 2> /dev/null | awk 'NR == 1 && $1 != "-" && $1 != "n/a" { print $1, $2, $3, $4 }' || true)
         fi
         if [ "$state" != active ]; then
             echo "timer systemd pour $root installé, mais il ne tourne pas (${state:-systemd utilisateur injoignable}) : réinstalle-le."
