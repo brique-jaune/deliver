@@ -50,6 +50,17 @@ review() {
     printf '{"author":{"login":"someone"},"authorAssociation":"%s","submittedAt":"2026-11-30T%s:00Z","state":"%s","body":"%s"}' "$1" "$2" "$3" "${4:-}"
 }
 
+# memory_session <id> <kind> <status> <state>: the tidy session, in the main repository.
+memory_session() {
+    session "$1" "$SANDBOX/main" "$2" "$3" "$4" | jq -c '.name = "deliver memory"'
+}
+
+# memory_note: one note in the memory, never tidied, so the tidy is due.
+memory_note() {
+    printf 'Leçon\n' > "$SANDBOX/note.md"
+    "$BIN_DIR/deliver-memory" write lesson "$SANDBOX/note.md" > /dev/null
+}
+
 transcript_aged() {
     mkdir -p "$AUTO_DELIVER_PROJECTS_DIR/some-project"
     touch -d "$2 minutes ago" "$AUTO_DELIVER_PROJECTS_DIR/some-project/$1-full.jsonl"
@@ -91,6 +102,21 @@ test_loop_settings_come_from_config() {
     output=$("$TICK")
     assert_contains "$output" "#68 lancée" "68"
     assert_contains "$output" "#69 en attente (plafond)" "69"
+}
+
+test_integer_settings_written_otherwise_still_hold() {
+    local worktree output
+    printf '%s\n' "$(jq -c 'del(.loop)' "$CONFIG" | sed 's/^{/{"loop":{"maxParallel":2.0,"stallMinutes":45e0},/')" > "$CONFIG"
+    worktree=$(add_worktree deliver-70)
+    issues 68 71 72 "70:In progress"
+    sessions "$(session a1 "$worktree" background idle waiting)"
+    transcript_aged a1 50
+    output=$("$TICK" 2>&1)
+    assert_not_contains "$output" "integer expected" "aucune erreur du shell"
+    assert_contains "$output" "#70 bloquée depuis 45 min" "délai de blocage lu"
+    assert_contains "$output" "#68 lancée" "68"
+    assert_contains "$output" "#71 lancée" "place libérée par l'arrêt"
+    assert_contains "$output" "#72 en attente (plafond)" "plafond de deux lu"
 }
 
 test_local_file_sets_the_ceiling() {
@@ -878,6 +904,148 @@ test_review_read_failure_is_reported() {
     assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
 
+
+test_memory_tidy_is_launched_when_due() {
+    local output
+    memory_note
+    issues
+    sessions
+    stub_output claude "backgrounded · 7c1d2e3f · deliver memory"
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude --bg -n deliver memory --permission-mode auto --remote-control deliver memory /deliver:memory --auto @$SANDBOX/main" "lancement dans le dépôt principal"
+    assert_contains "$output" "mémoire : tri lancé (session 7c1d2e3f)" "compte rendu"
+    "$BIN_DIR/deliver-memory" due
+    assert_eq "1" "$?" "tri marqué au lancement, pas relancé au passage suivant"
+}
+
+test_memory_tidy_is_not_launched_when_not_due() {
+    local output
+    issues
+    sessions
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "/deliver:memory" "mémoire vide"
+    memory_note
+    "$BIN_DIR/deliver-memory" tidied
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "/deliver:memory" "triée à l'instant"
+    assert_not_contains "$output" "mémoire" "rien à signaler"
+}
+
+test_memory_tidy_waits_for_a_free_place() {
+    local output
+    local worktree
+    config_set '.loop.maxParallel = 1'
+    memory_note
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "#68 en cours" "livraison en cours"
+    assert_contains "$output" "mémoire : tri en attente (plafond)" "tri en attente"
+    assert_not_contains "$(stub_log)" "/deliver:memory" "aucun lancement"
+    "$BIN_DIR/deliver-memory" due
+    assert_eq "0" "$?" "toujours dû"
+}
+
+test_due_memory_tidy_goes_before_a_ready_issue() {
+    local output
+    config_set '.loop.maxParallel = 1'
+    memory_note
+    issues 68
+    sessions
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri lancé" "tri d'abord"
+    assert_contains "$output" "#68 en attente (plafond)" "livraison au passage suivant"
+}
+
+test_running_memory_tidy_takes_a_place() {
+    local output
+    config_set '.loop.maxParallel = 1'
+    issues 68
+    sessions "$(memory_session m1 background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "#68 en attente (plafond)" "place prise"
+    assert_not_contains "$(stub_log)" "deliver-68" "aucun lancement"
+}
+
+test_interactive_session_named_like_the_tidy_is_ignored() {
+    local output
+    memory_note
+    issues
+    sessions "$(memory_session m1 interactive idle waiting)"
+    stub_output claude "backgrounded · 7c1d2e3f · deliver memory"
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri lancé" "tri lancé"
+    assert_not_contains "$(stub_log)" "claude stop m1" "session interactive gardée"
+}
+
+test_running_memory_tidy_is_reported() {
+    local output
+    memory_note
+    issues
+    sessions "$(memory_session m1 background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri en cours (session m1)" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun second lancement"
+    assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
+}
+
+test_finished_memory_tidy_is_stopped() {
+    local output
+    issues
+    sessions "$(memory_session m1 background idle "done")"
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude stop m1" "arrêt"
+    assert_contains "$output" "mémoire : tri fini, session m1 arrêtée" "compte rendu"
+    assert_not_contains "$output" "proposition" "aucune proposition"
+}
+
+test_finished_memory_tidy_reports_its_proposals() {
+    local output
+    printf -- '- README.md : une leçon\n- docs/design.md : une autre\n' > "$SANDBOX/proposals.md"
+    "$BIN_DIR/deliver-memory" proposals "$SANDBOX/proposals.md" > /dev/null
+    issues
+    sessions "$(memory_session m1 background idle "done")"
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri fini, session m1 arrêtée ; 2 propositions pour les conventions, à voir avec /deliver:memory" "compte rendu"
+}
+
+test_stalled_memory_tidy_is_stopped() {
+    local output
+    issues
+    sessions "$(memory_session m1 background idle waiting)"
+    transcript_aged m1 50
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude stop m1" "arrêt"
+    assert_contains "$output" "mémoire : tri bloqué depuis 45 min, session m1 arrêtée" "compte rendu"
+}
+
+test_memory_tidy_of_another_repository_is_ignored() {
+    local other output
+    other=$(mktemp -d)
+    git init -q "$other"
+    memory_note
+    issues
+    sessions "$(session m1 "$other" background busy working | jq -c '.name = "deliver memory"')"
+    stub_output claude "backgrounded · 7c1d2e3f · deliver memory"
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri lancé" "la session de l'autre dépôt ne compte pas"
+    assert_not_contains "$(stub_log)" "claude stop m1" "session de l'autre dépôt gardée"
+    rm -rf "$other"
+}
+
+test_dry_run_does_not_launch_the_memory_tidy() {
+    local output
+    memory_note
+    issues
+    sessions
+    output=$("$TICK" --dry-run)
+    assert_contains "$output" "[essai] mémoire : tri lancé" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    "$BIN_DIR/deliver-memory" due
+    assert_eq "0" "$?" "toujours dû"
+}
+
 write_local() {
     printf '%s\n' "$1" > "$SANDBOX/main/.claude/deliver.local.json"
 }
@@ -952,6 +1120,15 @@ test_review_touch_up_gets_the_settings_file() {
     output=$("$TICK")
     assert_contains "$output" "#68 en revue : conflit avec main, retouche lancée" "compte rendu"
     assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "retouche avec les réglages"
+}
+
+test_memory_tidy_gets_the_settings_file() {
+    memory_note
+    write_local '{"session": {"tokenCommand": "echo tok"}}'
+    issues
+    sessions
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver memory --permission-mode auto --remote-control deliver memory /deliver:memory --auto @$SANDBOX/main" "tri avec les réglages"
 }
 
 test_review_touch_up_is_not_reported_launched_without_token() {

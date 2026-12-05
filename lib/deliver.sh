@@ -9,17 +9,29 @@ SCOPE_HINT="réseau, authentification ou scope project manquant : gh auth refres
 DELIVER_DEFAULTS='
 .board = ((.board // {}) | if type == "object" then .statusField //= "Status" else . end)
 | .loop = ((.loop // {}) | if type == "object" then (.interval //= "5m" | .maxParallel //= 2 | .stallMinutes //= 45) else . end)
+| .memory = ((if .memory == null then {} else .memory end) | if type == "object" and .tidyDays == null then .tidyDays = 7 else . end)
 | .commands //= {}
 | .conventions //= []
 | .taskWorktreeLinks //= []
 | .branchPrefixes //= ["feat", "fix", "chore", "docs", "refactor"]
 | .language //= "fr"'
 
+# The validation takes 7.0 or 1e1 for an integer, and jq prints a number as it
+# was written: every integer setting written otherwise is read back as a plain
+# integer, which the shell can compare. One written as plain digits is kept as
+# written, since floor would turn a large one into 1E+16 or round it.
+DELIVER_INTEGERS='
+def plain: if (tostring | test("^[0-9]+$")) then . else floor end;
+.board.number |= plain
+| .loop.maxParallel |= plain
+| .loop.stallMinutes |= plain
+| .memory.tidyDays |= plain'
+
 DELIVER_RULES='
 def at(f): try f catch null;
 def filled: type == "string" and length > 0;
 def name: filled and (contains("\"") | not);
-def positive: type == "number" and . == floor and . > 0;
+def positive: type == "number" and . == floor and . >= 1;
 def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
 def loop_keys: ["interval", "maxParallel", "stallMinutes"];
@@ -39,6 +51,8 @@ check(.board.statusField; name; "board.statusField : chaîne non vide sans guill
 ((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
     | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
 (loop_keys[] as $key | loop_error($key; at(.loop[$key]))),
+check(.memory; type == "object"; "memory : objet attendu"),
+check(.memory.tidyDays; positive and . <= 3650; "memory.tidyDays : entier de 1 à 3650 attendu"),
 check(.commands; type == "object"; "commands : objet attendu"),
 check(.commands.verify; filled; "commands.verify : commande obligatoire, chaîne non vide attendue"),
 (.commands | objects | to_entries[] | select(.key != "verify" and (.value | type) != "string") | "commands.\(.key) : chaîne attendue"),
@@ -146,9 +160,9 @@ load_config() {
     DELIVER_LOCAL_CONFIG_FILE=""
     if [ -f "$local_file" ]; then
         DELIVER_LOCAL_CONFIG_FILE=$local_file
-        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS" "$file" "$local_file")
+        DELIVER_CONFIG_JSON=$(jq -c -s ".[1] as \$local | .[0] * {loop: (\$local.loop // {})} | if \$local | has(\"session\") then .session = \$local.session else . end | $DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file" "$local_file")
     else
-        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
+        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file")
     fi
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)
