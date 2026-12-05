@@ -157,8 +157,14 @@ load_config() {
     STATUS_DONE=$(config_get .statuses.done)
 }
 
+# Outside the repository, which the sessions may write to (the Git folder of
+# the main repository holds their commits): a session must not be able to
+# change the settings of its next resume. One folder per repository.
 session_settings_path() {
-    echo "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/deliver-session/settings.json"
+    local root common
+    root=$(main_root) || return 1
+    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || return 1
+    echo "${XDG_STATE_HOME:-$HOME/.local/state}/deliver/$(basename "$root")-$(printf '%s' "$common" | sha256sum | cut -c1-12)/settings.json"
 }
 
 # Writes the delivery sessions' settings to a private file (folder 700, file

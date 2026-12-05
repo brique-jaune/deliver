@@ -883,7 +883,7 @@ write_local() {
 }
 
 session_settings_file() {
-    echo "$SANDBOX/main/.git/deliver-session/settings.json"
+    echo "$(session_settings_dir)/settings.json"
 }
 
 test_delivery_session_gets_its_token_and_settings_by_file() {
@@ -899,9 +899,9 @@ test_delivery_session_gets_its_token_and_settings_by_file() {
     assert_eq "tok-123" "$(jq -r .env.GITHUB_TOKEN "$file")" "jeton pour les autres outils"
     assert_eq "1" "$(jq -r .env.FOO "$file")" "env des réglages gardé"
     assert_eq "true" "$(jq -r .sandbox.enabled "$file")" "réglages"
-    assert_eq "$SANDBOX/main/.git/deliver-session/gh" "$(jq -r .env.GH_CONFIG_DIR "$file")" "configuration de gh à part"
-    assert_eq "700" "$(stat -c %a "$SANDBOX/main/.git/deliver-session/gh")" "configuration de gh privée"
-    assert_eq "" "$(ls -A "$SANDBOX/main/.git/deliver-session/gh")" "configuration de gh vide"
+    assert_eq "$(session_settings_dir)/gh" "$(jq -r .env.GH_CONFIG_DIR "$file")" "configuration de gh à part"
+    assert_eq "700" "$(stat -c %a "$(session_settings_dir)/gh")" "configuration de gh privée"
+    assert_eq "" "$(ls -A "$(session_settings_dir)/gh")" "configuration de gh vide"
     assert_eq "4" "$(jq -r .env.GIT_CONFIG_COUNT "$file")" "réglages de git"
     assert_eq "credential.helper= credential.helper=!gh auth git-credential url.https://github.com/.insteadOf=git@github.com: url.https://github.com/.insteadOf=ssh://git@github.com/" \
         "$(jq -r '[range(4) as $i | "\(.env["GIT_CONFIG_KEY_\($i)"])=\(.env["GIT_CONFIG_VALUE_\($i)"])"] | join(" ")' "$file")" "git par HTTPS avec gh"
@@ -957,7 +957,7 @@ test_failing_token_command_launches_nothing() {
     assert_contains "$output" "passage arrêté : jeton des sessions illisible (session.tokenCommand : trousseau verrouillé)" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
     assert_not_contains "$(stub_log)" "gh project item-edit" "statut inchangé"
-    assert_eq "" "$(ls "$SANDBOX/main/.git/deliver-session" 2> /dev/null)" "aucun fichier de réglages"
+    assert_eq "" "$(ls "$(session_settings_dir)" 2> /dev/null)" "aucun fichier de réglages"
 }
 
 test_empty_token_launches_nothing() {
@@ -988,7 +988,7 @@ test_dry_run_reads_no_token() {
     issues 68
     output=$("$TICK" --dry-run)
     [ ! -e "$STUB_DIR/token.ran" ] || fail "commande du jeton lancée à l'essai"
-    assert_eq "" "$(ls "$SANDBOX/main/.git/deliver-session" 2> /dev/null)" "aucun fichier de réglages"
+    assert_eq "" "$(ls "$(session_settings_dir)" 2> /dev/null)" "aucun fichier de réglages"
     assert_contains "$output" "[essai] #68 lancée" "compte rendu"
 }
 
