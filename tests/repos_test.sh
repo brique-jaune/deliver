@@ -90,16 +90,18 @@ test_list_says_which_repositories_are_followed() {
     local output
     stub_repo
     "$REPOS" add > /dev/null
-    mkdir -p "$SANDBOX/plain" "$SANDBOX/broken/.claude"
+    mkdir -p "$SANDBOX/plain" "$SANDBOX/broken/.claude" "$SANDBOX/nogit/.claude"
     git init -q "$SANDBOX/plain"
     git init -q "$SANDBOX/broken"
     echo '{}' > "$SANDBOX/broken/.claude/deliver.json"
-    printf '%s\t%s\n%s\t%s\n%s\t%s\n' "$SANDBOX/plain" "acme/plain" "$SANDBOX/broken" "acme/broken" "$SANDBOX/gone" "acme/gone" >> "$XDG_CONFIG_HOME/deliver/repos"
+    cp "$CONFIG" "$SANDBOX/nogit/.claude/deliver.json"
+    printf '%s\t%s\n%s\t%s\n%s\t%s\n%s\t%s\n' "$SANDBOX/plain" "acme/plain" "$SANDBOX/broken" "acme/broken" "$SANDBOX/gone" "acme/gone" "$SANDBOX/nogit" "acme/nogit" >> "$XDG_CONFIG_HOME/deliver/repos"
     output=$("$REPOS" list)
     assert_contains "$output" "acme/widgets	$SANDBOX/main	suivi" "suivi"
     assert_contains "$output" "acme/plain	$SANDBOX/plain	non suivi : pas de .claude/deliver.json" "sans configuration"
     assert_contains "$output" "acme/broken	$SANDBOX/broken	ignoré : configuration invalide (board.owner" "configuration invalide"
     assert_contains "$output" "acme/gone	$SANDBOX/gone	ignoré : dépôt absent" "dépôt absent"
+    assert_contains "$output" "acme/nogit	$SANDBOX/nogit	ignoré : pas un dépôt Git" "hors Git"
 }
 
 test_list_without_registry() {

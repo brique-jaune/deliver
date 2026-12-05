@@ -27,7 +27,8 @@ test_add_keeps_underscores_of_the_repository() {
 
 test_add_refuses_bad_input() {
     local code
-    for args in "acme 1 webhook" "acme/widgets x webhook" "acme/widgets 0 webhook" "acme/widgets 1 web/hook" "ac_me/widgets 1 webhook"; do
+    for args in "acme 1 webhook" "acme/widgets x webhook" "acme/widgets 0 webhook" "acme/widgets 1 web/hook" "ac_me/widgets 1 webhook" \
+        "acme/.. 1 webhook" "acme/. 1 webhook" "acme/widgets 99999999999999999999 webhook" "acme/widgets 1234567890 webhook"; do
         code=0
         # shellcheck disable=SC2086
         "$INBOX" add $args > /dev/null 2>&1 || code=$?
@@ -41,6 +42,24 @@ test_list_shows_the_last_signal() {
     "$INBOX" add acme/widgets 9 sweep Ready
     assert_contains "$("$INBOX" list)" "acme/widgets#9	" "issue 9"
     assert_contains "$("$INBOX" list)" "sweep Ready" "dernier signal"
+}
+
+test_list_shows_items_being_processed() {
+    "$INBOX" add acme/widgets 68 webhook
+    mkdir -p "$(inbox)/processing"
+    mv "$(inbox)/acme__widgets__68" "$(inbox)/processing/"
+    assert_contains "$("$INBOX" list)" "acme/widgets#68	" "issue prise"
+    assert_contains "$("$INBOX" list)" "webhook (en cours de traitement)" "état"
+}
+
+test_collect_skips_a_path_that_is_no_repository() {
+    local output
+    mkdir -p "$SANDBOX/plain/.claude" "$XDG_CONFIG_HOME/deliver"
+    cp "$CONFIG" "$SANDBOX/plain/.claude/deliver.json"
+    printf '%s\t%s\n' "$SANDBOX/plain" "acme/plain" > "$XDG_CONFIG_HOME/deliver/repos"
+    output=$("$COLLECT" boards 2>&1)
+    assert_contains "$output" "acme/plain ignoré : $SANDBOX/plain n'est pas un dépôt Git" "signalé"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
 }
 
 test_usage() {

@@ -49,7 +49,12 @@ lowercase() {
 # An <owner>/<repo> name as GitHub allows it: the owner without underscore, so
 # that the inbox can split its file names.
 valid_repo_name() {
-    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ ]]
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ ]] && [[ "${1#*/}" != . ]] && [[ "${1#*/}" != .. ]]
+}
+
+# Whether $1 is a Git repository (its main repository or a worktree of it).
+is_git_repo() {
+    git -C "$1" rev-parse --git-common-dir > /dev/null 2>&1
 }
 
 # ---------------------------------------------------------------------------
@@ -187,6 +192,10 @@ tracked_repos() {
             echo "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier" >&2
             continue
         fi
+        if ! is_git_repo "$path"; then
+            echo "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $name pour l'oublier" >&2
+            continue
+        fi
         [ -f "$path/.claude/deliver.json" ] || continue
         if ! config=$(repo_config_json "$path" 2> "$file"); then
             errors=$(cat "$file")
@@ -267,7 +276,7 @@ inbox_parse() {
 inbox_add() {
     local name="$1" number="$2" source="$3" column="${4:-}" dir line
     valid_repo_name "$name" || { echo "dépôt invalide : $name (<owner>/<repo> attendu)" >&2; return 1; }
-    [[ "$number" =~ ^[0-9]+$ ]] && [ "$((10#$number))" -gt 0 ] || { echo "numéro d'issue invalide : $number" >&2; return 1; }
+    [[ "$number" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$number))" -gt 0 ] || { echo "numéro d'issue invalide : $number" >&2; return 1; }
     [[ "$source" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "source invalide : $source (lettres, chiffres, . _ : -)" >&2; return 1; }
     case "$column" in
         *$'\n'*) echo "colonne invalide : saut de ligne" >&2; return 1 ;;

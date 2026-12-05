@@ -72,6 +72,8 @@ case "${1:-}" in
         while IFS=$'\t' read -r path name; do
             if [ ! -d "$path" ]; then
                 state="ignoré : dépôt absent"
+            elif ! is_git_repo "$path"; then
+                state="ignoré : pas un dépôt Git"
             elif [ ! -f "$path/.claude/deliver.json" ]; then
                 state="non suivi : pas de .claude/deliver.json"
             elif errors=$(repo_config_json "$path" 2>&1 > /dev/null); then
