@@ -138,11 +138,13 @@ test_local_file_sets_the_ceiling() {
 }
 
 test_invalid_config_skips_the_repository() {
-    local output
+    local output code=0
     config_set 'del(.statuses.done)'
     issues 68
-    output=$("$TICK" 2>&1)
-    assert_eq "1" "$?" "code de sortie"
+    mkdir -p "$SANDBOX/tmp"
+    output=$(TMPDIR="$SANDBOX/tmp" "$TICK" 2> /dev/null) || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_eq "" "$(find "$SANDBOX/tmp" -mindepth 1)" "aucun fichier temporaire laissé"
     assert_contains "$output" "acme/widgets ignoré : configuration invalide (statuses.done" "erreur"
     assert_contains "$output" "à corriger par /deliver:setup dans $SANDBOX/main" "renvoi"
     assert_not_contains "$output" "aucun dépôt suivi" "dépôt inscrit"
@@ -725,7 +727,7 @@ test_paused_loop_does_nothing() {
     transcript_aged a1 50
     output=$("$TICK") || code=$?
     assert_eq "0" "$code" "code de sortie"
-    assert_eq "acme/widgets : boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
+    assert_eq "acme/widgets : boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : deliver-stop --resume dans ce dépôt, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "gh api" "board non lu"
     assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
     assert_eq "1" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-69)" "aucun ménage"
@@ -1410,6 +1412,7 @@ other_repo() {
     mkdir -p "$SANDBOX/other/.claude" "$XDG_CONFIG_HOME/deliver"
     jq --arg owner "$owner" --argjson number "$number" '.board.owner = $owner | .board.number = $number' "$CONFIG" > "$SANDBOX/other/.claude/deliver.json"
     printf '%s\t%s\n' "$SANDBOX/other" "$name" >> "$XDG_CONFIG_HOME/deliver/repos"
+    stub_output "gh.repo-view@other" "$name"
 }
 
 # board <number:column:repo>...: the items of the board, for every repository.
@@ -1554,7 +1557,7 @@ test_no_repository_followed_says_so() {
 }
 
 test_tick_registers_its_repository() {
-    issues
+    issues 68
     "$TICK" > /dev/null
     assert_eq "$SANDBOX/main	acme/widgets" "$(cat "$XDG_CONFIG_HOME/deliver/repos")" "dépôt inscrit"
     "$TICK" > /dev/null
@@ -1835,5 +1838,87 @@ test_invalid_ceiling_variable_aborts_the_pass() {
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
 }
 
+# ---------------------------------------------------------------------------
+# What the review of the pull request found.
+
+# shellcheck source=tests/hold_lock.sh
+source "$TESTS_DIR/hold_lock.sh"
+
+test_renamed_repository_is_followed_under_its_new_name() {
+    local output
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\t%s\n' "$SANDBOX/main" "acme/old-widgets" > "$XDG_CONFIG_HOME/deliver/repos"
+    board "68:Ready:acme/widgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/old-widgets est devenu acme/widgets sur GitHub : registre mis à jour" "écart dit"
+    assert_eq "$SANDBOX/main	acme/widgets" "$(cat "$XDG_CONFIG_HOME/deliver/repos")" "registre"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "suivi sous son nouveau nom"
+}
+
+test_renamed_repository_is_not_rewritten_by_a_dry_run() {
+    local output
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\t%s\n' "$SANDBOX/main" "acme/old-widgets" > "$XDG_CONFIG_HOME/deliver/repos"
+    board "68:Ready:acme/widgets"
+    output=$(cd / && "$TICK" --dry-run)
+    assert_contains "$output" "acme/old-widgets est devenu acme/widgets sur GitHub : le registre sera mis à jour" "écart dit"
+    assert_eq "$SANDBOX/main	acme/old-widgets" "$(cat "$XDG_CONFIG_HOME/deliver/repos")" "registre inchangé"
+}
+
+test_repository_with_items_keeps_its_name_unread() {
+    board "68:Ready:acme/widgets"
+    "$BIN_DIR/deliver-repos" add "$SANDBOX/main" > /dev/null
+    : > "$STUB_LOG"
+    "$TICK" > /dev/null
+    assert_not_contains "$(stub_log)" "gh repo view" "nom pas relu"
+}
+
+test_renamed_to_a_registered_name_is_said() {
+    local output
+    other_repo globex/gadgets
+    stub_output "gh.repo-view@other" acme/widgets
+    "$BIN_DIR/deliver-repos" add "$SANDBOX/main" > /dev/null
+    board "68:Ready:acme/widgets"
+    output=$("$TICK")
+    assert_contains "$output" "globex/gadgets est devenu acme/widgets sur GitHub, registre non mis à jour : acme/widgets est déjà inscrit pour $SANDBOX/main" "écart dit"
+    assert_contains "$(cat "$XDG_CONFIG_HOME/deliver/repos")" "$SANDBOX/other	globex/gadgets" "registre inchangé"
+}
+
+test_second_clone_in_the_registry_is_skipped() {
+    local output
+    other_repo acme/widgets
+    "$BIN_DIR/deliver-repos" add "$SANDBOX/main" > /dev/null 2>&1 || true
+    printf '%s\t%s\n' "$SANDBOX/main" "acme/widgets" >> "$XDG_CONFIG_HOME/deliver/repos"
+    board "68:Ready:acme/widgets"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets ignoré pour $SANDBOX/main : déjà inscrit pour un autre chemin" "second clone signalé"
+    assert_eq "1" "$(grep -c -- '--remote-control deliver widgets#68 ' "$STUB_LOG")" "lancée une fois"
+}
+
+test_cleanup_runs_once_the_lock_is_released() {
+    local output worktree
+    other_repo
+    worktree=$(add_worktree deliver-90)
+    board "90:Done:acme/widgets" "5:Ready:globex/gadgets"
+    hold_lock "$SANDBOX/main/.git/auto-deliver.lock" "$SANDBOX/release"
+    claude_hook --bg "touch \"$SANDBOX/release\"; flock -w 5 \"$SANDBOX/main/.git/auto-deliver.lock\" true"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets : passage déjà en cours dans ce dépôt" "verrou tenu au tri"
+    assert_contains "$output" "globex/gadgets#5 lancée" "l'autre dépôt livre"
+    assert_contains "$(stub_log)" "teardown $worktree @$worktree" "ménage fait une fois le verrou rendu"
+}
+
+test_lock_held_at_the_second_round_is_said_once() {
+    local output
+    other_repo
+    board "5:Ready:globex/gadgets"
+    claude_hook --bg "\"$BIN_DIR/deliver-inbox\" add acme/widgets 69 webhook; source \"$TESTS_DIR/hold_lock.sh\"; hold_lock \"$SANDBOX/main/.git/auto-deliver.lock\" \"$SANDBOX/release\""
+    output=$("$TICK")
+    touch "$SANDBOX/release"
+    assert_contains "$output" "globex/gadgets#5 lancée" "premier tour"
+    assert_not_contains "$output" "passage déjà en cours" "rien dit au second tour"
+    [ -f "$XDG_STATE_HOME/deliver/inbox/acme__widgets__69" ] || fail "élément gardé pour le passage suivant"
+}
 
 run_tests

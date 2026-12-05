@@ -98,8 +98,16 @@ registry_write() {
     fi
 }
 
+# Fails with 3, saying so, when the name is already registered for another path:
+# two clones of one GitHub repository would share its board, and only one of
+# them would ever be triaged.
 registry_put() {
-    local path="$1" name="$2"
+    local path="$1" name="$2" other
+    other=$(registry_lines | awk -F '\t' -v path="$path" -v name="$(lowercase "$name")" '$1 != path && tolower($2) == name { print $1; exit }')
+    if [ -n "$other" ]; then
+        echo "$name est déjà inscrit pour $other : un seul clone par dépôt GitHub (deliver-repos remove $other d'abord, pour inscrire $path)" >&2
+        return 3
+    fi
     { registry_lines | awk -F '\t' -v path="$path" '$1 != path'; printf '%s\t%s\n' "$path" "$name"; } | registry_write
 }
 
@@ -155,10 +163,12 @@ register_here() {
         echo "inscription de $root impossible : nom du dépôt illisible ($SCOPE_HINT)" >&2
         return 1
     fi
-    with_registry_lock registry_put "$root" "$name" || {
-        echo "inscription de $root impossible : registre $(registry_file) non écrit" >&2
+    local status=0
+    with_registry_lock registry_put "$root" "$name" || status=$?
+    if [ "$status" -ne 0 ]; then
+        [ "$status" -eq 3 ] || echo "inscription de $root impossible : registre $(registry_file) non écrit" >&2
         return 1
-    }
+    fi
     echo "dépôt inscrit : $name ($root)"
 }
 
@@ -344,14 +354,38 @@ inbox_done() {
 # The columns of the roles a worker acts on.
 ACTIVE_ROLES='[.statuses.ready, .statuses.inProgress, .statuses.needsHuman, .statuses.inReview]'
 
+# Reads again the name of a registered repository ($1: its path, $2: the name
+# registered) on GitHub; when it changed (renamed, moved to another owner),
+# updates the registry, unless REGISTRY_READ_ONLY is set (a dry run), and prints
+# "note<TAB><what happened>". Says nothing when the name cannot be read.
+check_repo_name() {
+    local path="$1" name="$2" actual status=0 errors
+    actual=$(cd "$path" && gh repo view --json nameWithOwner --jq .nameWithOwner 2> /dev/null 9>&-) || return 0
+    valid_repo_name "$actual" || return 0
+    [ "$(lowercase "$actual")" != "$(lowercase "$name")" ] || return 0
+    if [ -n "${REGISTRY_READ_ONLY:-}" ]; then
+        printf 'note\t%s\n' "$name est devenu $actual sur GitHub : le registre sera mis à jour au premier vrai passage"
+        return 0
+    fi
+    errors=$(with_registry_lock registry_put "$path" "$actual" 2>&1) || status=$?
+    if [ "$status" -eq 0 ]; then
+        printf 'note\t%s\n' "$name est devenu $actual sur GitHub : registre mis à jour, suivi sous ce nom dès le passage suivant"
+    elif [ "$status" -eq 3 ]; then
+        printf 'note\t%s\n' "$name est devenu $actual sur GitHub, registre non mis à jour : $errors"
+    else
+        printf 'note\t%s\n' "$name est devenu $actual sur GitHub, registre $(registry_file) non écrit : deliver-repos add dans $path"
+    fi
+}
+
 # Reads every board the tracked repositories ($1: their lines, from
 # tracked_repos) point to, once per board, and puts in the inbox each open issue
 # of a repository on that board whose column has an active role, plus each issue
 # in the done column that still has a delivery worktree. Prints on stdout one
 # line "seen<TAB><owner>/<repo><TAB><N><TAB><column>" per issue put in the
 # inbox, the only columns the worker trusts without reading the board again,
-# and "failed<TAB><path>" for each repository of a board that could not be read
-# (said on stderr), so that the worker leaves them alone.
+# "failed<TAB><path>" for each repository of a board that could not be read
+# (said on stderr), so that the worker leaves them alone, and
+# "note<TAB><message>" for a repository found renamed (see check_repo_name).
 collect_boards() {
     local tracked="$1" boards board repos repo owner number field filter items failed=0 done_column numbers with_worktrees
     [ -n "$tracked" ] || return 0
@@ -370,6 +404,13 @@ collect_boards() {
             failed=1
             continue
         fi
+        # A repository with no item may have been renamed or moved: the board
+        # then answers under its new name, which the filter does not ask for.
+        while IFS=$'\t' read -r repo_path repo_name; do
+            [ -n "$repo_path" ] || continue
+            check_repo_name "$repo_path" "$repo_name"
+        done <<< "$(jq -r --argjson items "$items" '([$items[].repo | ascii_downcase]) as $seen
+            | .repos[] | select((.name | ascii_downcase) as $name | $seen | index($name) | not) | "\(.path)\t\(.name)"' <<< "$board")"
         jq -r --argjson board "$board" "
             (\$board.repos | map({key: (.name | ascii_downcase), value: .}) | from_entries) as \$repos
             | .[] | . as \$item | \$repos[.repo | ascii_downcase] as \$repo
@@ -393,6 +434,7 @@ collect_boards() {
             repos=$(jq -r '[.[].name] | join(",")' <<< "${with_worktrees[0]}")
             if ! items=$(board_items "$owner" "$number" "$field" "is:issue repo:$repos $(filter_text "$field"):$(filter_text "$done_column")"); then
                 echo "lecture des issues « $done_column » du projet $number de $owner en échec ($SCOPE_HINT)" >&2
+                failed=1
                 continue
             fi
             jq -r --argjson repos "${with_worktrees[0]}" --arg column "$done_column" '

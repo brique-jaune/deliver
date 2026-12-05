@@ -133,7 +133,7 @@ comment_body() {
 <!-- deliver:stopped -->
 La livraison a été $1 par un arrêt d'urgence (\`deliver-stop\`) : $2. Le worktree, la branche et la PR éventuelle restent en place : rien n'a été supprimé ni poussé.
 
-Pour la relancer : retire la pause (\`/deliver:auto resume\`), puis remets le ticket en « $STATUS_READY » dans le projet. La livraison reprendra dans son worktree, depuis ses commits et les commentaires de l'issue.
+Pour la relancer : retire la pause du dépôt (\`deliver-stop --resume\`), puis remets le ticket en « $STATUS_READY » dans le projet. La livraison reprendra dans son worktree, depuis ses commits et les commentaires de l'issue.
 EOF
 }
 
@@ -467,6 +467,6 @@ if [ "$failed" -ne 0 ]; then
         echo "Rien n'a été supprimé ni poussé. La pause a été retirée pendant l'arrêt : la boucle peut repartir."
     fi
 else
-    echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées ou mises en attente en « $STATUS_READY »."
+    echo "Rien n'a été supprimé ni poussé. Pour reprendre : deliver-stop --resume dans ce dépôt (ou rm $file), puis remets les issues coupées ou mises en attente en « $STATUS_READY »."
 fi
 exit "$failed"

@@ -63,12 +63,13 @@ here=$(main_root 2> /dev/null || true)
 [ -z "$here" ] || here=$(cd "$here" 2> /dev/null && pwd -P || true)
 unset DELIVER_CONFIG DELIVER_LOCAL_CONFIG
 exit_status=0
+work=$(mktemp -d) || { echo "passage annulé : dossier temporaire non créé." >&2; exit 1; }
+trap 'rm -rf "$work"' EXIT
 if [ "$dry_run" -eq 1 ]; then
-    # A dry run changes no inbox: it works on a copy.
-    dry_state=$(mktemp -d)
-    [ ! -d "$(inbox_dir)" ] || cp -R "$(inbox_dir)" "$dry_state/inbox"
-    trap 'rm -rf "$dry_state"' EXIT
-    inbox_dir() { echo "$dry_state/inbox"; }
+    # A dry run changes neither the inbox (it works on a copy) nor the registry.
+    [ ! -d "$(inbox_dir)" ] || cp -R "$(inbox_dir)" "$work/inbox"
+    inbox_dir() { echo "$work/inbox"; }
+    export REGISTRY_READ_ONLY=1
 fi
 
 report() {
@@ -94,7 +95,8 @@ R_STATE=()
 R_COMMON=()
 registered=$(registry_lines)
 if [ "$dry_run" -eq 1 ] && [ -n "$here" ] && [ -f "$here/.claude/deliver.json" ] && [ -z "$(registry_name_of "$here")" ]; then
-    if name=$(cd "$here" && gh repo view --json nameWithOwner --jq .nameWithOwner 9>&-) && valid_repo_name "$name"; then
+    if name=$(cd "$here" && gh repo view --json nameWithOwner --jq .nameWithOwner 9>&-) && valid_repo_name "$name" \
+        && ! registry_lines | cut -f 2 | tr '[:upper:]' '[:lower:]' | grep -q -x -F "$(lowercase "$name")"; then
         registered=$(printf '%s\n%s\t%s' "$registered" "$here" "$name" | sed '/^$/d')
     fi
 fi
@@ -104,9 +106,17 @@ add_repo() {
 }
 
 followed=" "
+registered_names=" "
 invalid=0
 while IFS=$'\t' read -r path name; do
     [ -n "$path" ] || continue
+    # A registry written before one clone per repository was enforced: the
+    # first path keeps the name, a second one would never be triaged.
+    if [[ "$registered_names" == *" $(lowercase "$name") "* ]]; then
+        report "$name ignoré pour $path : déjà inscrit pour un autre chemin, un seul clone par dépôt GitHub (deliver-repos remove $path)"
+        continue
+    fi
+    registered_names="$registered_names$(lowercase "$name") "
     if [ ! -d "$path" ]; then
         report "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier"
         continue
@@ -126,15 +136,12 @@ while IFS=$'\t' read -r path name; do
         add_repo "$path" "$name" "$common" "{}" paused
         continue
     fi
-    if ! config=$(repo_config_json "$path" 2> "${TMPDIR:-/tmp}/deliver-tick.$$"); then
-        echo "$prefix$name ignoré : configuration invalide ($(cat "${TMPDIR:-/tmp}/deliver-tick.$$")), à corriger par /deliver:setup dans $path" >&2
-        rm -f "${TMPDIR:-/tmp}/deliver-tick.$$"
+    if ! config=$(repo_config_json "$path" 2> "$work/errors"); then
+        report "$name ignoré : configuration invalide ($(cat "$work/errors")), à corriger par /deliver:setup dans $path"
         add_repo "$path" "$name" "$common" "{}" ignored
         invalid=1
-        exit_status=1
         continue
     fi
-    rm -f "${TMPDIR:-/tmp}/deliver-tick.$$"
     followed="$followed$(lowercase "$name") "
     add_repo "$path" "$name" "$common" "$config" ok
 done <<< "$registered"
@@ -150,6 +157,7 @@ count_ok() {
     echo "$count"
 }
 
+# Said only when no registered repository was reported either.
 if [ "$(count_ok ok paused)" -eq 0 ] && [ "$invalid" -eq 0 ]; then
     report "aucun dépôt suivi : lance /deliver:auto dans un dépôt configuré pour l'inscrire ($(registry_file))."
     exit 0
@@ -195,6 +203,7 @@ swept=$(collect_boards "$tracked" 9>&-) || true
 while IFS=$'\t' read -r word name number column; do
     case "$word" in
         seen) SEEN["$(lowercase "$name")#$number"]=$column ;;
+        note) report "$name" ;;
         failed)
             for i in "${!R_PATH[@]}"; do
                 if [ "${R_PATH[i]}" = "$name" ] && [ "${R_STATE[i]}" = ok ]; then
@@ -728,8 +737,12 @@ for round in 1 2; do
             continue
         fi
         if ! lock_repo "$i"; then
-            report "$repo : passage déjà en cours dans ce dépôt (verrou tenu ailleurs), ses issues attendent le passage suivant"
-            R_STATE[i]=locked
+            # Said once; at the second round the items just wait, and the
+            # cleanup still gets its chance.
+            if [ "$round" -eq 1 ]; then
+                report "$repo : passage déjà en cours dans ce dépôt (verrou tenu ailleurs), ses issues attendent le passage suivant"
+                R_STATE[i]=locked
+            fi
             continue
         fi
         repo_paused "$i" && continue
@@ -779,11 +792,12 @@ for round in 1 2; do
     [ "$dry_run" -eq 0 ] || break
 done
 
-# Cleanup of each repository, under its lock.
+# Cleanup of each repository, under its lock: a repository whose lock was held
+# at its triage gets it again here, as it may be free by now.
 if [ "$dry_run" -eq 0 ]; then
     for i in "${!R_PATH[@]}"; do
         case "${R_STATE[i]}" in
-            ok | stopped) ;;
+            ok | stopped | locked) ;;
             *) continue ;;
         esac
         enter_repo "$i"

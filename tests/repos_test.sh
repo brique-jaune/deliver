@@ -36,6 +36,31 @@ test_add_updates_a_renamed_repository() {
     assert_eq "$SANDBOX/main	acme/gadgets" "$(registry)" "registre"
 }
 
+test_add_refuses_a_second_clone() {
+    local output code=0
+    stub_repo
+    "$REPOS" add > /dev/null
+    git clone -q "$SANDBOX/main" "$SANDBOX/clone"
+    mkdir -p "$SANDBOX/clone/.claude"
+    cp "$CONFIG" "$SANDBOX/clone/.claude/deliver.json"
+    output=$("$REPOS" add "$SANDBOX/clone" 2>&1) || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_eq "acme/widgets est déjà inscrit pour $SANDBOX/main : un seul clone par dépôt GitHub (deliver-repos remove $SANDBOX/main d'abord, pour inscrire $SANDBOX/clone)" "$output" "message"
+    assert_eq "$SANDBOX/main	acme/widgets" "$(registry)" "registre inchangé"
+}
+
+test_add_says_when_the_registry_cannot_be_written() {
+    local output code=0
+    stub_repo
+    "$REPOS" add > /dev/null
+    stub_output gh.repo-view acme/gadgets
+    chmod 555 "$XDG_CONFIG_HOME/deliver"
+    output=$("$REPOS" add 2>&1) || code=$?
+    chmod 755 "$XDG_CONFIG_HOME/deliver"
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "registre $XDG_CONFIG_HOME/deliver/repos non écrit" "message"
+}
+
 test_add_from_a_worktree_registers_the_main_repository() {
     local worktree
     stub_repo

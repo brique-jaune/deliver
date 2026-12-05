@@ -70,7 +70,8 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
     assert_contains "$(stub_log)" "La livraison a été coupée par un arrêt d'urgence (\`deliver-stop\`) : sa session est arrêtée" "texte d'une session arrêtée"
     assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur 69"
     assert_not_contains "$(stub_log)" "gh issue comment 73" "aucun commentaire sur 73"
-    assert_contains "$(stub_log)" "/deliver:auto resume" "consigne de reprise"
+    assert_contains "$(stub_log)" "retire la pause du dépôt (\`deliver-stop --resume\`)" "consigne de reprise"
+    assert_not_contains "$(stub_log)" "/deliver:auto resume" "pas la levée de la machine"
     assert_contains "$(stub_log)" "remets le ticket en « Ready »" "colonne de relance"
     assert_contains "$output" "pause posée ($(pause_path))" "pause annoncée"
     assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "68"
@@ -236,7 +237,7 @@ test_stop_lists_what_stays_in_place() {
     assert_contains "$output" "en place : deliver-69, branche worktree-deliver-69" "worktree sans PR"
     assert_not_contains "$output" "deliver-69, branche worktree-deliver-69, PR" "pas de PR inventée"
     assert_contains "$output" "Rien n'a été supprimé ni poussé." "rien supprimé"
-    assert_contains "$output" "Pour reprendre : /deliver:auto resume" "reprise"
+    assert_contains "$output" "Pour reprendre : deliver-stop --resume dans ce dépôt (ou rm" "reprise"
     assert_eq "2" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-)" "worktrees gardés"
     git -C "$SANDBOX/main" rev-parse -q --verify feat/widget > /dev/null || fail "branche supprimée"
     assert_not_contains "$(stub_log)" "gh pr close" "aucune PR fermée"
@@ -574,7 +575,7 @@ test_pending_entries_wait_while_the_lock_is_held() {
     assert_not_contains "$(stub_log)" "gh issue comment 68" "rien rendu"
     assert_contains "$(cat "$(pause_path)")" "cut 68 1" "entrée gardée"
     assert_contains "$output" "pas encore rendues à l'humain : #68" "liste finale"
-    assert_not_contains "$output" "Pour reprendre : /deliver:auto resume (ou rm" "pas de reprise proposée"
+    assert_not_contains "$output" "Pour reprendre : deliver-stop --resume dans ce dépôt (ou rm" "pas de reprise proposée"
 }
 
 test_pause_put_by_touch_keeps_the_pending_issues() {
@@ -842,7 +843,8 @@ test_check_fails_during_pause() {
     output=$("$STOP" --check 2>&1) || code=$?
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z" "message"
-    assert_contains "$output" "/deliver:auto resume" "consigne"
+    assert_contains "$output" "Pour reprendre : deliver-stop --resume dans ce dépôt" "consigne"
+    assert_not_contains "$output" "/deliver:auto resume" "pas la levée de la machine"
     assert_contains "$output" "rm $(pause_path)" "autre consigne"
 }
 

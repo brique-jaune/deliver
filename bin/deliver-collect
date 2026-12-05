@@ -18,5 +18,8 @@ if [ -z "$tracked" ]; then
     exit 0
 fi
 status=0
-collect_boards "$tracked" > /dev/null || status=1
+output=$(collect_boards "$tracked") || status=1
+while IFS=$'\t' read -r word message; do
+    [ "$word" = note ] && echo "$message"
+done <<< "$output"
 exit "$status"

@@ -44,7 +44,12 @@ case "${1:-}" in
             echo "déjà inscrit : $name ($root)"
             exit 0
         fi
-        registry_add "$root" "$name"
+        status=0
+        registry_add "$root" "$name" || status=$?
+        if [ "$status" -ne 0 ]; then
+            [ "$status" -eq 3 ] || echo "registre $(registry_file) non écrit" >&2
+            exit 1
+        fi
         echo "nom mis à jour : $previous → $name ($root)"
         ;;
     remove)

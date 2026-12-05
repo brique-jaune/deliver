@@ -56,6 +56,18 @@ test_list_shows_items_being_processed() {
     assert_eq "1" "$("$INBOX" list | wc -l)" "fichiers étrangers ignorés"
 }
 
+test_collect_fails_when_the_done_issues_cannot_be_read() {
+    local code=0
+    stub_repo
+    "$BIN_DIR/deliver-repos" add "$SANDBOX/main" > /dev/null
+    add_worktree deliver-90 > /dev/null
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 Ready)")"
+    stub_exit gh.api-graphql.2 1
+    "$COLLECT" boards > /dev/null 2>&1 || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    [ -f "$(inbox)/acme__widgets__68" ] || fail "issues actives déposées quand même"
+}
+
 test_collect_skips_a_path_that_is_no_repository() {
     local output
     mkdir -p "$SANDBOX/plain/.claude" "$XDG_CONFIG_HOME/deliver"
