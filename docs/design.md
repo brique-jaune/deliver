@@ -9,7 +9,8 @@ Le plugin est générique : il ne connaît ni l'outillage ni les conventions du 
 ## Hors périmètre
 
 - Aucune fusion, jamais : la fusion revient à l'humain.
-- Pas d'exécution dans le cloud : la boucle tourne sur la machine qui porte le dépôt. Machine éteinte ou session de la boucle fermée : plus rien ne part, rien ne se perd, la boucle reprend où les colonnes en sont quand on la relance.
+- Pas d'exécution dans le cloud : la boucle tourne sur la machine qui porte le dépôt. Machine éteinte, timer système arrêté (instance WSL éteinte, par exemple) ou, sans timer, session de la boucle fermée : plus rien ne part, rien ne se perd, la boucle reprend où les colonnes en sont quand on la relance.
+- Pas de `launchd` (macOS) : le timer système est `systemd --user` ou `cron`, sinon `/loop`. Garder une instance WSL allumée relève de la machine, pas du plugin.
 - Pas d'issue d'un autre dépôt que celui de la boucle, même si le board en contient.
 - Traduction : les textes (skills, commentaires d'issue, messages) sont en français, `language` vaut `fr`.
 
@@ -28,6 +29,21 @@ Le plugin est générique : il ne connaît ni l'outillage ni les conventions du 
 Une session Claude en arrière-plan par issue : `claude --bg -w deliver-<N> -n "deliver #<N>" --permission-mode auto --remote-control "deliver #<N>" "/deliver:manual --auto #<N>"`. C'est une session complète dans son worktree : sous-agents, visible dans `claude agents`, ouvrable à distance. La boucle ne fait que trier et lancer : elle reste légère.
 
 Écartés : les sous-agents de la session de la boucle (un sous-agent ne lance pas de sous-agents, le contexte de la boucle enfle) et l'exécution dans le cloud (pas d'accès à l'outillage local).
+
+## Lancement des passages
+
+Toute la logique d'un passage vit dans `deliver-tick`, un script shell : le lancer ne demande aucun modèle. Deux lanceurs :
+
+- **Timer système**, recommandé : un timer `systemd --user`, ou à défaut, hors WSL, une ligne `cron`, lance `deliver-tick` toutes les `loop.interval` dans le dépôt principal. Un passage vide ne coûte aucun jeton, et la boucle tourne sans session Claude. `deliver-timer` le vérifie (`check`), l'installe (`install`), le retire (`remove`) et donne son état (`status`) ; `/deliver:auto` le propose après son premier passage et `/deliver:auto stop` le retire, toujours après accord.
+- **`/loop`**, en repli quand aucun timer n'est possible ou que l'utilisateur le refuse : la session de `/deliver:auto` relance `/deliver:auto tick` toutes les `loop.interval`, au prix d'un tour de modèle par passage.
+
+Le timer appelle `~/.local/bin/deliver-tick-run`, copie de `lib/tick-run.sh` installée hors du cache des plugins : le chemin du cache contient la version et change à chaque mise à jour, une unité qui le nommerait lancerait l'ancienne version ou casserait au nettoyage du cache. Le lanceur lit à chaque passage le dossier de la version installée dans le registre de Claude Code (`installed_plugins.json`, sous `CLAUDE_CONFIG_DIR` ou `~/.claude`), par la clé du plugin (`DELIVER_PLUGIN`, trouvée à l'installation comme l'entrée dont le dossier est celui du plugin qui installe) : l'entrée `project` ou `local` du dépôt d'abord, comme dans une session ouverte là, puis l'entrée `user`. Écarté : prendre le plus grand numéro de version du cache, qui peut garder une version désinstallée ou une version d'un autre projet.
+
+Unités `systemd` : un service commun `deliver-tick@.service` (`Type=oneshot`, `WorkingDirectory=%f`, l'instance étant le chemin du dépôt principal échappé comme par `systemd-escape --path`, puisque `deliver-tick` déduit le dépôt et sa configuration de son dossier de lancement), l'environnement de chaque dépôt dans un fichier d'appoint `deliver-tick@<dépôt>.service.d/environment.conf`, pour que l'installation d'un dépôt ne change pas celui d'un autre, et un timer par dépôt (`OnActiveSec` et `OnUnitActiveSec` à `loop.interval`, `WantedBy=timers.target`). `KillMode=process` : un passage peut démarrer le démon des sessions en arrière-plan de `claude --bg`, qui resterait sinon dans le groupe du service et serait tué à la fin du passage. `cron` : une ligne marquée `# deliver-tick <dépôt>`, l'intervalle converti au pas de la minute, et les comptes rendus du lanceur, erreurs comprises, dans `~/.local/state/deliver/<dépôt>.log`.
+
+Un service ou une ligne cron n'a pas le `PATH` d'une session : l'installation l'écrit en clair (dossiers de `gh`, `claude`, `jq`, `git`, `flock`, puis ceux du `PATH` de l'installation sans les dossiers versionnés des plugins, que les sessions de livraison héritent pour les commandes du projet), puis vérifie dans cet environnement même (`systemd-run --user --wait`, ou `env -i`) que `gh` et `claude` sont connectés. Un échec n'installe rien. `deliver-timer status` rend 3 quand le timer est installé mais arrêté, ou réglé sur un autre intervalle que la configuration : `/deliver:auto` réinstalle alors au lieu de croire la boucle en marche.
+
+Sous WSL, les services `systemd` ne gardent pas l'instance allumée : elle s'éteint environ une minute après la fermeture du dernier terminal, et le timer avec elle. `deliver-timer` détecte WSL (`WSL_DISTRO_NAME` ou `/proc/sys/fs/binfmt_misc/WSLInterop`) et le dit à l'installation ; il n'y propose que `systemd`, puisque rien ne relancerait `cron` après l'arrêt de l'instance. Hors WSL, il signale l'absence de « linger », sans quoi `systemd --user` s'arrête à la déconnexion.
 
 ## Colonnes du board (seul état durable)
 
@@ -90,7 +106,7 @@ voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa
 
 ## Verrou
 
-`deliver-tick` et `deliver-clean` prennent un verrou `flock` non bloquant sur `<git-common-dir>/auto-deliver.lock` du dépôt cible : un second passage ou ménage simultané sort aussitôt (« passage déjà en cours »). Le descripteur du verrou n'est transmis à aucun processus enfant, et les sessions lancées ne reçoivent pas la variable qui signale le verrou tenu.
+`deliver-tick` et `deliver-clean` prennent un verrou `flock` non bloquant sur `<git-common-dir>/auto-deliver.lock` du dépôt cible : un second passage ou ménage simultané sort aussitôt (« passage déjà en cours »), quel que soit son lanceur (timer système, `/loop` ou `/deliver:auto tick` à la main). Le descripteur du verrou n'est transmis à aucun processus enfant, et les sessions lancées ne reçoivent pas la variable qui signale le verrou tenu.
 
 ## Configuration
 
@@ -124,4 +140,4 @@ Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché,
 
 ## Tests
 
-Shell seulement, sans dépendance ajoutée : `gh` et `claude` doublés par un script sur le `PATH` (sortie et code de sortie par clé de sous-commande, séquences d'appels, corps lu sur l'entrée standard), git réel dans un dépôt jetable. Un test vérifie qu'aucun fichier du plugin ne nomme le dépôt d'origine ni son outillage. Seule exception : le `README.md` peut citer le dépôt qui héberge le plugin, en référence entière (`<propriétaire>/deliver`, sans suffixe), pour que ses commandes d'installation se copient telles quelles ; toute autre mention reste interdite, dans le README comme ailleurs.
+Shell seulement, sans dépendance ajoutée : `gh`, `claude`, `systemctl`, `systemd-run`, `loginctl` et `pgrep` doublés par un script sur le `PATH`, `crontab` par un faux qui garde la table dans un fichier, `HOME` jetable pour le timer (sortie et code de sortie par clé de sous-commande, séquences d'appels, corps lu sur l'entrée standard), git réel dans un dépôt jetable. Un test vérifie qu'aucun fichier du plugin ne nomme le dépôt d'origine ni son outillage. Seule exception : le `README.md` peut citer le dépôt qui héberge le plugin, en référence entière (`<propriétaire>/deliver`, sans suffixe), pour que ses commandes d'installation se copient telles quelles ; toute autre mention reste interdite, dans le README comme ailleurs.
