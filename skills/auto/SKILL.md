@@ -1,7 +1,7 @@
 ---
 name: auto
-description: Lance la boucle de la machine, qui livre en parallèle les issues GitHub de la colonne « prête » des boards de tous les dépôts inscrits (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree, sous un plafond commun à la machine), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention. `stop` coupe les livraisons du dépôt courant (levée à part, par l'humain : `deliver-stop --resume`), `pause` et `resume` arrêtent ou relancent toute la machine.
-argument-hint: "[tick | stop | pause | resume]"
+description: Lance la boucle de la machine, qui livre en parallèle les issues GitHub de la colonne « prête » des boards de tous les dépôts inscrits (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree, sous un plafond commun à la machine), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention. `stop` coupe les livraisons du dépôt courant (levée à part, par l'humain : `deliver-stop --resume`), `stop --all` celles de tous les dépôts suivis en mettant la machine en pause, `pause` et `resume` arrêtent ou relancent toute la machine.
+argument-hint: "[tick | stop [--all] | pause | resume]"
 disable-model-invocation: true
 ---
 
@@ -54,7 +54,7 @@ Les livraisons partagent une mémoire du dépôt (`deliver-memory`), lue au cadr
 6. `deliver-status --check`. Un échec : s'arrêter en relayant son message (scope `project` manquant : `! gh auth refresh -s project` ; colonne absente : l'ajouter au champ de statut du board, ou relancer `/deliver:setup`).
 7. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
 8. Lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config machine .loop.interval`. Cette session ne peut pas voir une boucle lancée dans une autre : deux boucles restent sans danger (un seul passage à la fois sur la machine), elles doublent seulement le rythme. Si une autre boucle tourne déjà, l'inscription suffisait.
-9. Une ligne pour finir : la boucle vit tant que cette session reste ouverte et suit tous les dépôts inscrits (`deliver-repos list`) ; `/deliver:status` donne la vue d'ensemble de la machine, `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe les livraisons de ce dépôt, `/deliver:auto pause` toute la machine.
+9. Une ligne pour finir : la boucle vit tant que cette session reste ouverte et suit tous les dépôts inscrits (`deliver-repos list`) ; `/deliver:status` donne la vue d'ensemble de la machine, `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe les livraisons de ce dépôt, `/deliver:auto stop --all` celles de tous les dépôts suivis, `/deliver:auto pause` met toute la machine en pause sans couper les sessions en cours.
 
 ## `tick` : un passage
 
@@ -66,10 +66,18 @@ Lancer `deliver-stop` avec un délai de 300000 ms pour l'outil Bash (il attend j
 
 Ne pas supprimer la tâche planifiée de la boucle : elle sert aussi les autres dépôts, et la pause du dépôt suffit. Rien d'autre : aucune suppression de worktree, de branche ni de PR, aucune commande `gh`, `git` ou `claude` hors du script. Un code de sortie non nul : relayer les lignes en échec (session à arrêter à la main, colonne ou commentaire non posés, board, sessions ou PR illisibles, verrou encore tenu, issues notées « à rendre par le prochain deliver-stop » et leur liste finale) et la ligne « Arrêt incomplet », sans réessayer : relancer l'arrêt, ou passer soi-même une issue en `needsHuman`, revient à l'humain, à qui le dire.
 
+## `stop --all` : arrêt d'urgence de toute la machine
+
+Lancer `deliver-stop --all` avec un délai de 600000 ms pour l'outil Bash (l'arrêt de chaque dépôt peut attendre jusqu'à une minute la fin d'un passage en cours), depuis n'importe quel dossier, et relayer sa sortie telle quelle. Il pose d'abord la pause de la machine (`~/.local/state/deliver/paused`, comme `pause`), puis fait l'arrêt d'urgence de `stop` dans chaque dépôt inscrit au registre qui a un `.claude/deliver.json` (même invalide : ses sessions s'arrêtent quand même), l'un après l'autre, chaque ligne préfixée par `<owner>/<repo> : ` : toutes ses sessions de livraison en arrière-plan, `busy` comprises, sous `deliver <repo>#N` comme sous `deliver #N`, jamais celles d'un dépôt non inscrit ; les issues remises en `needsHuman` avec le commentaire `<!-- deliver:stopped -->` ; ce qui reste en place, dépôt par dépôt. Un dépôt dont l'arrêt échoue (board illisible, `gh` en erreur) n'arrête pas les suivants : il est signalé, et la commande finit en code 1. Un dépôt absent est signalé et sauté.
+
+Une fois l'arrêt d'un dépôt complet, la pause du dépôt qu'il vient de poser est retirée : la pause de la machine tient tous les dépôts, et `/deliver:auto resume` suffit à reprendre. Une pause du dépôt posée avant (par un `stop` du dépôt, ou à la main), un arrêt incomplet (issues notées) ou une pause de la machine qui n'a pas pu être posée gardent la pause du dépôt, et la sortie le dit : celle-là se lève par `deliver-stop --resume` dans le dépôt. Rien n'est supprimé ni poussé.
+
+Comme pour `stop` : garder la tâche planifiée de la boucle, aucune commande `gh`, `git` ou `claude` hors du script ; un code de sortie non nul se relaie (lignes en échec, dépôts en échec, « Arrêt global incomplet »), sans réessayer : relancer l'arrêt revient à l'humain.
+
 ## `pause` : mettre la machine en pause
 
-Lancer `deliver-pause on` et relayer sa sortie telle quelle. Il pose `~/.local/state/deliver/paused` : chaque passage du worker sort aussitôt en le disant, quel que soit son lanceur, et ne lance, reprend ni arrête rien dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper, `/deliver:auto stop` dans chaque dépôt. Si cette session a lancé la boucle (skill `loop`, avec `/deliver:auto tick`), la garder : la pause suffit.
+Lancer `deliver-pause on` et relayer sa sortie telle quelle. Il pose `~/.local/state/deliver/paused` : chaque passage du worker sort aussitôt en le disant, quel que soit son lanceur, et ne lance, reprend ni arrête rien dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper toutes, `/deliver:auto stop --all` (ou `/deliver:auto stop` dans un dépôt). Si cette session a lancé la boucle (skill `loop`, avec `/deliver:auto tick`), la garder : la pause suffit.
 
 ## `resume` : lever la pause de la machine
 
-`deliver-pause off`, sortie relayée : retire la pause de la machine s'il y en a une. Rien d'autre : l'arrêt d'urgence d'un dépôt a sa propre levée, séparée, `deliver-stop --resume`, que l'humain lance lui-même dans ce dépôt (`! deliver-stop --resume`) ; si `deliver-stop --check` est en échec ici, le dire, sans lancer `deliver-stop --resume` ni retirer le fichier soi-même. Ne pas relancer la boucle : `/deliver:auto` sans argument le fait.
+`deliver-pause off`, sortie relayée : retire la pause de la machine s'il y en a une. Après un `stop --all`, les dépôts dont il a posé la pause n'en gardent plus ; ceux qui en gardent une (posée avant l'arrêt global, ou arrêt incomplet) sont nommés par la sortie (« <dépôt> reste en pause par un arrêt d'urgence ») : les relayer, leur levée revient à l'humain. Les issues coupées repartent quand l'humain les remet dans la colonne du rôle `ready`. Rien d'autre : l'arrêt d'urgence d'un dépôt a sa propre levée, séparée, `deliver-stop --resume`, que l'humain lance lui-même dans ce dépôt (`! deliver-stop --resume`) ; si `deliver-stop --check` est en échec ici, le dire, sans lancer `deliver-stop --resume` ni retirer le fichier soi-même. Ne pas relancer la boucle : `/deliver:auto` sans argument le fait.
