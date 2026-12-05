@@ -119,7 +119,7 @@ Chaque utilisateur peut régler la boucle pour sa machine sans toucher au fichie
 
 Il est lu depuis le dépôt principal même dans un worktree ; la variable `DELIVER_LOCAL_CONFIG` impose un autre fichier. Ses valeurs suivent les règles du tableau ci-dessus ; une clé hors de `loop`, ou inconnue dans `loop`, est refusée. `deliver-config check` le nomme quand il existe, `deliver-config path --local` donne son chemin.
 
-Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. Toute autre clé de `commands` doit être une chaîne.
+Un réglage entier (`board.number`, `loop.maxParallel`, `loop.stallMinutes`, `memory.tidyDays`) peut s'écrire `7`, `7.0` ou `7e0` : il est relu en entier simple. Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. Toute autre clé de `commands` doit être une chaîne.
 
 ### Commandes du projet
 

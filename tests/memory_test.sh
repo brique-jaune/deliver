@@ -157,6 +157,9 @@ test_odd_tidy_stamps_make_the_tidy_due() {
     printf '%s\n' "$(printf '%010d' $(($(date +%s) - 86400)))" > "$(memory_dir)/.tidied"
     "$MEMORY" due
     assert_eq "1" "$?" "zéros en tête lus en base dix"
+    printf '%s\n' "$(printf '%020d' $(($(date +%s) - 86400)))" > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "1" "$?" "long seulement par ses zéros en tête : lu"
     echo 0089 > "$(memory_dir)/.tidied"
     "$MEMORY" due
     assert_eq "0" "$?" "0089 : très ancien, dû"

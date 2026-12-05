@@ -17,13 +17,15 @@ DELIVER_DEFAULTS='
 | .language //= "fr"'
 
 # The validation takes 7.0 or 1e1 for an integer, and jq prints a number as it
-# was written: every integer setting is read back as a plain integer, which the
-# shell can compare.
+# was written: every integer setting written otherwise is read back as a plain
+# integer, which the shell can compare. One written as plain digits is kept as
+# written, since floor would turn a large one into 1E+16 or round it.
 DELIVER_INTEGERS='
-.board.number |= floor
-| .loop.maxParallel |= floor
-| .loop.stallMinutes |= floor
-| .memory.tidyDays |= floor'
+def plain: if (tostring | test("^[0-9]+$")) then . else floor end;
+.board.number |= plain
+| .loop.maxParallel |= plain
+| .loop.stallMinutes |= plain
+| .memory.tidyDays |= plain'
 
 DELIVER_RULES='
 def at(f): try f catch null;

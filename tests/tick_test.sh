@@ -104,6 +104,21 @@ test_loop_settings_come_from_config() {
     assert_contains "$output" "#69 en attente (plafond)" "69"
 }
 
+test_integer_settings_written_otherwise_still_hold() {
+    local worktree output
+    printf '%s\n' "$(jq -c 'del(.loop)' "$CONFIG" | sed 's/^{/{"loop":{"maxParallel":2.0,"stallMinutes":45e0},/')" > "$CONFIG"
+    worktree=$(add_worktree deliver-70)
+    issues 68 71 72 "70:In progress"
+    sessions "$(session a1 "$worktree" background idle waiting)"
+    transcript_aged a1 50
+    output=$("$TICK" 2>&1)
+    assert_not_contains "$output" "integer expected" "aucune erreur du shell"
+    assert_contains "$output" "#70 bloquée depuis 45 min" "délai de blocage lu"
+    assert_contains "$output" "#68 lancée" "68"
+    assert_contains "$output" "#71 lancée" "place libérée par l'arrêt"
+    assert_contains "$output" "#72 en attente (plafond)" "plafond de deux lu"
+}
+
 test_local_file_sets_the_ceiling() {
     local output
     config_set '.loop.maxParallel = 1'

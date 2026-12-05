@@ -122,6 +122,12 @@ test_integers_are_read_as_plain_integers() {
     assert_contains "$output" "loop.maxParallel = 3 (local)" "affichage local"
 }
 
+test_large_plain_integers_are_kept_as_written() {
+    printf '%s\n' "$(jq -c 'del(.board.number)' "$CONFIG" | sed 's/"board":{/"board":{"number":9007199254740993,/; s/^{/{"loop":{"maxParallel":10000000000000000},/')" > "$CONFIG"
+    assert_eq "9007199254740993" "$("$CONFIG_BIN" get .board.number)" "board.number exact"
+    assert_eq "10000000000000000" "$("$CONFIG_BIN" get .loop.maxParallel)" "pas de notation exponentielle"
+}
+
 test_defaults_fill_missing_keys() {
     assert_eq "Status" "$("$CONFIG_BIN" get .board.statusField)" "statusField"
     assert_eq "5m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
