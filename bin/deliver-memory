@@ -161,7 +161,8 @@ due() {
         stamp=$(cat "$dir/.tidied")
         case "$stamp" in '' | *[!0-9]*) stamp=0 ;; esac
     fi
-    [ $(($(date +%s) - stamp)) -ge $((days * 86400)) ]
+    # Whole days since the last tidy, so that a huge tidyDays cannot overflow.
+    [ $((($(date +%s) - stamp) / 86400)) -ge "$days" ]
 }
 
 [ "$#" -ge 1 ] || usage
