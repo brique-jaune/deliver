@@ -1,7 +1,7 @@
 ---
 name: auto
-description: Lance une boucle locale qui livre en parallèle les issues GitHub de la colonne « prête » du board configuré (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention.
-argument-hint: "[tick]"
+description: Lance une boucle locale qui livre en parallèle les issues GitHub de la colonne « prête » du board configuré (une session `/deliver:manual --auto` en arrière-plan par issue, chacune dans son worktree), avec pause dans la colonne « besoin d'un humain » seulement quand une livraison a besoin d'une intervention. La boucle tourne par un timer du système (systemd ou cron, sans session ni jeton) ou, à défaut, par /loop ; `stop` retire le timer.
+argument-hint: "[tick | stop]"
 disable-model-invocation: true
 ---
 
@@ -9,7 +9,14 @@ disable-model-invocation: true
 
 Entrée : `$ARGUMENTS`
 
-Conception : `${CLAUDE_PLUGIN_ROOT}/docs/design.md`. Toute la logique du tri vit dans `deliver-tick` : ce skill ne fait que le lancer. Configuration : `.claude/deliver.json` du dépôt (`/deliver:setup` l'écrit).
+Conception : `${CLAUDE_PLUGIN_ROOT}/docs/design.md`. Toute la logique du tri vit dans `deliver-tick` : ce skill ne fait que le lancer, ou le confier à un timer du système. Configuration : `.claude/deliver.json` du dépôt (`/deliver:setup` l'écrit).
+
+## Deux façons de faire tourner la boucle
+
+- **Timer système** (recommandé quand la machine en offre un) : `deliver-timer` installe un timer `systemd --user`, ou à défaut une ligne `cron`, qui lance `deliver-tick` toutes les `loop.interval` dans le dépôt principal, sans session Claude : un passage vide ne coûte aucun jeton, et la boucle tourne même sans session ouverte. Les comptes rendus vont dans le journal (`journalctl --user -u 'deliver-tick@<dépôt>.service'`) ou, avec `cron`, dans `~/.local/state/deliver/<dépôt>.log`.
+- **`/loop`** (repli, quand ni `systemd --user` ni un démon `cron` ne tournent) : la session qui a lancé `/deliver:auto` relance `/deliver:auto tick` toutes les `loop.interval`, un tour de modèle par passage, tant qu'elle reste ouverte.
+
+Les deux passent par le même verrou (`auto-deliver.lock`) : un `/deliver:auto tick` lancé à la main pendant un passage du timer sort aussitôt (« passage déjà en cours »).
 
 ## Sessions
 
@@ -37,9 +44,17 @@ L'un des deux relance la livraison en reprise dans son worktree (`#N en revue : 
 1. Prérequis, chacun dans sa commande : `gh auth status`, `claude --version`. Un échec : s'arrêter en disant lequel et comment le corriger.
 2. `deliver-config check`. Un échec : s'arrêter en relayant son message et en renvoyant vers `/deliver:setup`.
 3. `deliver-status --check`. Un échec : s'arrêter en relayant son message (scope `project` manquant : `! gh auth refresh -s project` ; colonne absente : l'ajouter au champ de statut du board, ou relancer `/deliver:setup`).
-4. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
-5. Lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config get .loop.interval`.
-6. Une ligne pour finir : la boucle vit tant que cette session reste ouverte ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une.
+4. `deliver-timer status`. Code 0 : un timer tourne déjà pour ce dépôt. Relayer sa sortie, dire que la boucle tourne déjà sans session et que `/deliver:auto stop` la retire, puis s'arrêter : pas de premier passage, pas de `/loop` en plus.
+5. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
+6. `deliver-timer check`. Code 78 : aucun timer système ; relayer sa sortie et passer à l'étape 8. Code 0 : relayer sa sortie (mode possible et avertissements, WSL ou « linger ») et demander par `AskUserQuestion` : « Timer système (recommandé) » (la boucle tourne sans session ni jeton pour un passage vide, comptes rendus dans le journal ou un fichier) ou « `/loop` dans cette session ». Rien ne s'installe sans cet accord.
+7. Timer accepté : `deliver-timer install`. Code 0 : relayer sa sortie telle quelle (où lire les comptes rendus, comment le retirer, avertissements), puis une ligne pour finir : la boucle tourne sans cette session, qui peut se fermer ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une. Fin. Un échec (vérification de `gh` ou `claude` hors d'un terminal, plugin absent du registre) : relayer son message, puis passer à l'étape 8 en le disant.
+8. `/loop` : lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config get .loop.interval`. Une ligne pour finir : la boucle vit tant que cette session reste ouverte ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une.
+
+## `stop` : retirer le timer
+
+1. `deliver-timer status`. Code 1 : aucun timer pour ce dépôt ; le dire (une boucle `/loop` s'arrête avec la session qui l'a lancée), et s'arrêter.
+2. Sinon, relayer sa sortie et demander l'accord par `AskUserQuestion` (« Retirer le timer » ou « Le garder »).
+3. Accord : `deliver-timer remove`, sortie relayée. Les sessions de livraison en cours continuent ; plus aucun passage ne part tant que `/deliver:auto` n'est pas relancé.
 
 ## `tick` : un passage
 
