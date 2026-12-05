@@ -1,0 +1,30 @@
+# Arrêt d'urgence de la livraison automatique (#22)
+
+Taille M : la boucle (`deliver-tick`), un nouvel exécutable (`deliver-stop`), les skills `auto` et `manual`, la documentation.
+
+## Ce qui change
+
+- **Interrupteur** : le fichier `<git-common-dir>/deliver.paused` du dépôt cible. Présent, `deliver-tick` sort aussitôt (code 0) en une ligne, après le verrou et avant toute lecture du board ou des sessions : ni lancement, ni reprise, ni arrêt, ni ménage. `--dry-run` aussi.
+- **`deliver-stop`** (derrière `/deliver:auto stop`) :
+  1. pose le fichier de pause (contenu : heure UTC de la pose) ;
+  2. attend le verrou de la boucle (au plus 120 s) pour qu'un passage en cours finisse ; au-delà, continue en le signalant ;
+  3. arrête (`claude stop`) chaque session en arrière-plan de ce dépôt qui est une livraison (`cwd` dans un worktree `deliver-*`, ou nom `deliver #N`), `busy` comprises ; une session interactive n'est pas arrêtée (un humain y est, et ce peut être la session qui lance la commande) : elle est signalée ;
+  4. pour chaque session arrêtée dont l'issue est dans la colonne `inProgress` ou `ready` : issue passée en `needsHuman` et commentaire `<!-- deliver:stopped -->` qui dit comment relancer ; une issue dans une autre colonne (`needsHuman`, `inReview`…) garde sa colonne ;
+  5. liste ce qui reste en place : chaque worktree `deliver-*`, sa branche et sa PR ouverte s'il y en a une ; rien n'est supprimé ni poussé.
+  Code 1 si un arrêt ou un changement de colonne a échoué, 0 sinon.
+- **`deliver-stop --check`** : code 0 sans rien dire hors pause ; code 1 avec une ligne (depuis quand, comment reprendre) en pause.
+- **`deliver-stop --resume`** : retire le fichier de pause, et le dit (ou dit qu'il n'y en avait pas).
+- **`/deliver:auto`** : refuse de démarrer tant que `deliver-stop --check` échoue ; nouveaux arguments `stop` et `resume`.
+- **`/deliver:manual`** : le marqueur `<!-- deliver:stopped -->` déclenche une reprise, comme `pause` et `stalled`.
+- **Documentation** : README (commande, exécutable, permissions, état, marqueurs), `docs/design.md` (section « Arrêt d'urgence », dernier recours par révocation du jeton), skill `setup` (permission `deliver-stop`).
+
+## Hors périmètre
+
+- Le timer système et la boucle durable : elles lisent la même pause, rien à faire de plus ici.
+- Le jeton dédié aux sessions : seule la révocation du jeton actuel est documentée.
+
+## Étapes
+
+1. `lib/deliver.sh` : `pause_file`, et `issue_of_session` déplacée depuis `deliver-tick` pour être partagée. `deliver-tick` sort sur la pause. Tests dans `tests/tick_test.sh`.
+2. `bin/deliver-stop` et `tests/stop_test.sh` : arrêt, colonnes et commentaires, sessions d'un autre dépôt intactes, `--check`, `--resume`, ce qui reste en place.
+3. Skills `auto`, `manual`, `setup`, README et `docs/design.md`.
