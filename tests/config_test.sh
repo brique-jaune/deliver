@@ -478,7 +478,7 @@ test_machine_reads_its_file() {
 
 test_machine_refuses_an_invalid_file() {
     local content output
-    for content in '{"loop": {"interval": "5 minutes"}}' '{"loop": {"maxParallel": 0}}' '{"loop": {"stallMinutes": 3}}' '{"board": {}}' '{"loop": 3}' '[]' '{"loop":'; do
+    for content in '{"loop": {"interval": "5 minutes"}}' '{"loop": {"interval": "0m"}}' '{"loop": {"interval": "010h"}}' '{"loop": {"maxParallel": 0}}' '{"loop": {"stallMinutes": 3}}' '{"board": {}}' '{"loop": 3}' '[]' '{"loop":'; do
         machine_file "$content"
         output=$("$CONFIG_BIN" machine .loop.interval 2>&1)
         assert_eq "1" "$?" "code de sortie pour $content"
@@ -491,7 +491,7 @@ test_machine_refuses_an_invalid_file() {
     done
     machine_file '{"loop": {"interval": "5 minutes"}}'
     output=$("$CONFIG_BIN" check 2>&1)
-    assert_contains "$output" "loop.interval : durée au format de /loop attendue" "erreur de check"
+    assert_contains "$output" "loop.interval : durée non nulle au format de /loop attendue" "erreur de check"
 }
 
 test_check_names_the_machine_file() {

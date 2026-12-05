@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Stable launcher of deliver-tick for a system timer, installed by deliver-timer
-# as ~/.local/bin/deliver-tick-run, outside the plugin cache. The cache holds one
-# folder per plugin version and changes at every update: at each call this
-# launcher looks up, in Claude Code's plugin registry, the folder of the version
-# installed now, then runs its deliver-tick in the current directory, the main
-# repository (WorkingDirectory of the unit, or `cd` of the cron line).
+# Stable launcher of the machine's worker for a system timer, installed by
+# deliver-timer as ~/.local/bin/deliver-tick-run, outside the plugin cache. The
+# cache holds one folder per plugin version and changes at every update: at each
+# call this launcher looks up, in Claude Code's plugin registry, the folder of
+# the version installed for the user now, then runs its deliver-tick, which
+# follows every registered repository from any directory.
 #
 # Environment: DELIVER_PLUGIN, the plugin's key in the registry (deliver@<marketplace>);
 # CLAUDE_CONFIG_DIR, Claude Code's folder if it is not ~/.claude; DELIVER_TICK_LOG,
@@ -38,17 +38,13 @@ plugin=${DELIVER_PLUGIN:-}
 [ -n "$plugin" ] || fail "DELIVER_PLUGIN absent : réinstalle le timer (deliver-timer install)"
 registry=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json
 [ -f "$registry" ] || fail "registre des plugins introuvable : $registry"
-dir=$(pwd -P)
 
-# A project or local install for this repository wins over the user's install,
-# as in a Claude Code session opened here.
-install_path=$(jq -r --arg plugin "$plugin" --arg dir "$dir" '
-    (.plugins[$plugin] // []) as $entries
-    | first(
-        ($entries[] | select((.scope == "project" or .scope == "local") and .projectPath == $dir) | .installPath),
-        ($entries[] | select(.scope == "user") | .installPath)
-    ) // ""' "$registry" 2> /dev/null) || fail "registre des plugins illisible : $registry"
-[ -n "$install_path" ] || fail "plugin $plugin absent du registre $registry : installe-le au niveau de l'utilisateur (claude plugin install $plugin --scope user)"
+# The machine's loop belongs to no project: only the user's install counts, never
+# a project's, which may be an older version pinned by one repository.
+install_path=$(jq -r --arg plugin "$plugin" '
+    first((.plugins[$plugin] // [])[] | select(.scope == "user") | .installPath) // ""' "$registry" 2> /dev/null) \
+    || fail "registre des plugins illisible : $registry"
+[ -n "$install_path" ] || fail "plugin $plugin absent du registre $registry pour l'utilisateur : installe-le au niveau de l'utilisateur (claude plugin install $plugin --scope user)"
 tick="$install_path/bin/deliver-tick"
 [ -x "$tick" ] || fail "$tick introuvable : mets à jour le plugin $plugin, ou réinstalle-le"
 

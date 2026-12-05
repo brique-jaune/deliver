@@ -112,6 +112,17 @@ test_unregistering_a_repository_is_left_to_the_human() {
     done
 }
 
+test_system_timer_is_left_to_the_human() {
+    local worktree command
+    worktree=$(delivery_worktree)
+    for command in "deliver-timer install" "deliver-timer install --cron" "deliver-timer remove" "cd . && deliver-timer 'remove'" "/opt/deliver/bin/deliver-timer install --systemd"; do
+        assert_blocked "$worktree" "$command" "installer ou retirer le timer de la machine revient à l'humain (/deliver:auto, /deliver:auto timer remove)."
+    done
+    for command in "deliver-timer check" "deliver-timer status" "git add bin/deliver-timer" "shellcheck bin/deliver-timer"; do
+        assert_allowed "$worktree" "$command"
+    done
+}
+
 test_ordinary_commands_are_allowed() {
     local worktree command
     worktree=$(delivery_worktree)

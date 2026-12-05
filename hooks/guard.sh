@@ -49,5 +49,9 @@ fi
 if matches "\bdeliver-repos\s+['\"]?remove['\"]?(?=\s|$|[;&|)])"; then
     block "désinscrire un dépôt de la machine revient à l'humain (deliver-repos remove)."
 fi
+# The system timer of the machine: only check and status are left.
+if matches "\bdeliver-timer\s+['\"]?(install|remove)['\"]?(?=\s|$|[;&|)])"; then
+    block "installer ou retirer le timer de la machine revient à l'humain (/deliver:auto, /deliver:auto timer remove)."
+fi
 
 exit 0
