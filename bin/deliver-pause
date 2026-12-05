@@ -18,25 +18,19 @@ file=$(global_pause_file)
 
 case "$1" in
     on)
-        if [ -e "$file" ]; then
-            since=$(pause_since "$file")
-            echo "machine déjà en pause${since:+ depuis $since} ($file)."
-            exit 0
-        fi
-        if ! mkdir -p "$(dirname "$file")"; then
-            echo "pause de la machine non posée : dossier $(dirname "$file") non créé." >&2
-            exit 1
-        fi
-        # noclobber: of two pauses put at once, the first keeps its time.
-        if ( set -C; date -u +%Y-%m-%dT%H:%M:%SZ > "$file" ) 2> /dev/null; then
-            echo "machine en pause ($file) : plus aucun passage ne lance, ne reprend ni n'arrête de session, dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper, /deliver:auto stop dans leur dépôt. Pour reprendre : /deliver:auto resume."
-        elif [ -e "$file" ]; then
-            since=$(pause_since "$file")
-            echo "machine déjà en pause${since:+ depuis $since} ($file)."
-        else
-            echo "pause de la machine non posée : $file non écrit." >&2
-            exit 1
-        fi
+        status=0
+        reason=$(put_global_pause 2>&1) || status=$?
+        case "$status" in
+            0) echo "machine en pause ($file) : plus aucun passage ne lance, ne reprend ni n'arrête de session, dans aucun dépôt. Les sessions déjà lancées continuent : pour les couper toutes, /deliver:auto stop --all (ou /deliver:auto stop dans un dépôt). Pour reprendre : /deliver:auto resume." ;;
+            3)
+                since=$(pause_since "$file")
+                echo "machine déjà en pause${since:+ depuis $since} ($file)."
+                ;;
+            *)
+                echo "pause de la machine non posée : $reason." >&2
+                exit 1
+                ;;
+        esac
         ;;
     off)
         if [ ! -e "$file" ]; then
@@ -48,6 +42,14 @@ case "$1" in
             exit 1
         fi
         echo "pause de la machine retirée ($file) : le prochain passage reprend le tri dans chaque dépôt suivi, sauf ceux en pause par un arrêt d'urgence (deliver-stop --check dans le dépôt)."
+        # The repositories still held by a pause of their own: lifted apart.
+        while IFS=$'\t' read -r path name; do
+            if [ -z "$path" ] || [ ! -d "$path" ] || ! is_git_repo "$path"; then
+                continue
+            fi
+            repo_file=$(AUTO_DELIVER_ROOT=$path pause_file 2> /dev/null) || continue
+            [ ! -e "$repo_file" ] || echo "$name reste en pause par un arrêt d'urgence : deliver-stop --resume dans $path pour la lever."
+        done <<< "$(registry_lines)"
         ;;
     status)
         if notice=$(global_pause_notice); then

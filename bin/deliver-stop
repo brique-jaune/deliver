@@ -5,13 +5,135 @@ set -euo pipefail
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
 usage() {
-    echo "usage : deliver-stop [--check | --resume]" >&2
+    echo "usage : deliver-stop [--check | --resume | --all]" >&2
     exit 1
 }
 
 [ "$#" -le 1 ] || usage
 
+# The line the stop of the whole machine writes in the pause of a repository it
+# puts itself, so that it removes only that pause, never one a human put. A stop
+# of the repository that finds the pause takes it over and removes the line.
+PAUSE_BY_ALL="all"
+
+pause_put_by_all() {
+    grep -q -x -F "$PAUSE_BY_ALL" "$1" 2> /dev/null
+}
+
+# Puts the pause of a repository for the stop of the whole machine, marked as
+# its own; leaves alone a pause already there.
+put_repository_pause() {
+    local file="$1"
+    ( set -C; { date -u +%Y-%m-%dT%H:%M:%SZ; echo "$PAUSE_BY_ALL"; } > "$file" ) 2> /dev/null || true
+}
+
+# Removes the pause of a repository, under the lock the stops write with, when
+# the stop of the whole machine put it and no issue is noted in it any more.
+# Returns 0 when removed (or gone), 2 when put by someone else, 3 when issues
+# are noted, 1 on failure. The file is opened for its lock only: read then
+# removed on purpose.
+# shellcheck disable=SC2094
+lift_repository_pause() {
+    local file="$1" status=0
+    [ -e "$file" ] || return 0
+    (
+        flock 7 || exit 1
+        pause_put_by_all "$file" || exit 2
+        [ -z "$(pause_pending "$file")" ] || exit 3
+        rm -f -- "$file" || exit 1
+    ) 7>> "$file" || status=$?
+    return "$status"
+}
+
+# The emergency stop of the whole machine: its pause first, then the stop of
+# each registered repository that has a .claude/deliver.json, in a process of its
+# own, whatever became of the previous ones. Each repository gets a pause of its
+# own first, marked as put by this stop; once the repository is stopped for
+# good, that pause is removed: the pause of the machine holds every
+# repository, and lifting it is enough to start again.
+stop_all() {
+    local self file reason since status=0 machine=1 stopped=0 broken="" skipped=0
+    local path name repo_file output code lifted
+    self=$(readlink -f "${BASH_SOURCE[0]}")
+    file=$(global_pause_file)
+    reason=$(put_global_pause 2>&1) || status=$?
+    case "$status" in
+        0) echo "machine en pause ($file) : plus aucun passage ne lance, ne reprend ni n'arrête de session, dans aucun dépôt." ;;
+        3)
+            since=$(pause_since "$file")
+            echo "machine déjà en pause${since:+ depuis $since} ($file)."
+            ;;
+        *)
+            echo "pause de la machine non posée : $reason. Chaque dépôt garde la pause que pose son arrêt."
+            machine=0
+            ;;
+    esac
+    while IFS=$'\t' read -r path name; do
+        [ -n "$path" ] || continue
+        if [ ! -d "$path" ]; then
+            echo "$name ignoré : dépôt absent ($path)"
+            continue
+        fi
+        if ! is_git_repo "$path"; then
+            echo "$name ignoré : $path n'est pas un dépôt Git"
+            continue
+        fi
+        if [ ! -f "$path/.claude/deliver.json" ]; then
+            echo "$name ignoré : pas de .claude/deliver.json dans $path, dépôt non suivi ; s'il a encore des sessions de livraison, deliver-stop dans ce dépôt les coupe."
+            skipped=$((skipped + 1))
+            continue
+        fi
+        repo_file=$(AUTO_DELIVER_ROOT=$path pause_file 2> /dev/null) || repo_file=""
+        [ -z "$repo_file" ] || [ "$machine" -eq 0 ] || put_repository_pause "$repo_file"
+        code=0
+        output=$(cd "$path" && env -u DELIVER_CONFIG -u DELIVER_LOCAL_CONFIG -u AUTO_DELIVER_LOCK_HELD \
+            AUTO_DELIVER_ROOT="$path" DELIVER_STOP_ALL=1 "$self" < /dev/null 2>&1) || code=$?
+        [ -z "$output" ] || printf '%s\n' "$output" | sed "s|^|$name : |"
+        if [ "$code" -ne 0 ]; then
+            broken="$broken${broken:+, }$name"
+            echo "$name : pause du dépôt gardée : son arrêt est incomplet."
+            continue
+        fi
+        stopped=$((stopped + 1))
+        if [ "$machine" -eq 0 ]; then
+            echo "$name : pause du dépôt gardée : la machine n'est pas en pause."
+            continue
+        fi
+        if [ -z "$repo_file" ]; then
+            echo "$name : pause du dépôt non vérifiée : son fichier est introuvable ; deliver-stop --check dans $path le dit."
+            continue
+        fi
+        lifted=0
+        lift_repository_pause "$repo_file" || lifted=$?
+        case "$lifted" in
+            0) echo "$name : pause du dépôt retirée : celle de la machine les tient tous." ;;
+            2) echo "$name : pause du dépôt gardée : posée avant cet arrêt global, par un arrêt du dépôt ou à la main. Pour la lever : deliver-stop --resume dans $path." ;;
+            3) echo "$name : pause du dépôt gardée : des issues y restent notées. Relance deliver-stop --all, ou deliver-stop dans $path, qui les rend." ;;
+            *) echo "$name : pause du dépôt gardée : retrait de $repo_file en échec. Pour la lever : deliver-stop --resume dans $path." ;;
+        esac
+    done <<< "$(registry_lines)"
+    case "$stopped" in
+        0) [ -n "$broken" ] || [ "$skipped" -gt 0 ] || echo "aucun dépôt inscrit à arrêter ($(registry_file))." ;;
+        1) echo "1 dépôt arrêté." ;;
+        *) echo "$stopped dépôts arrêtés." ;;
+    esac
+    if [ -n "$broken" ] || [ "$machine" -eq 0 ]; then
+        echo "Arrêt global incomplet${broken:+ (en échec : $broken)} : règle la cause signalée plus haut, puis relance deliver-stop --all, ou deliver-stop dans chaque dépôt en échec, jusqu'à un code de sortie 0. Rien n'a été supprimé ni poussé."
+        if [ "$machine" -eq 1 ]; then
+            echo "La pause de la machine reste posée."
+        else
+            echo "La pause de la machine n'est pas posée : chaque dépôt arrêté garde la sienne."
+        fi
+        return 1
+    fi
+    echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (deliver-pause off), puis remets les issues coupées ou mises en attente dans la colonne « prête » de leur projet. Un dépôt dont la pause est gardée se reprend en plus par deliver-stop --resume dans ce dépôt."
+}
+
 case "${1:-}" in
+    --all)
+        stop_all
+        exit
+        ;;
     --check)
         if notice=$(pause_notice); then
             echo "$notice" >&2
@@ -53,9 +175,21 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # 1. The pause first, before anything that can fail: no pass launches anything
 # from now on, whatever happens next.
 file=$(pause_file)
-if [ -e "$file" ]; then
+if [ -n "${DELIVER_STOP_ALL:-}" ] && pause_put_by_all "$file"; then
+    echo "pause posée ($file) : plus aucun passage de la boucle ne lance, ne reprend ni n'arrête de session."
+elif [ -e "$file" ]; then
     since=$(pause_since "$file")
     echo "pause déjà posée${since:+ depuis $since} ($file)."
+    # A stop of this repository takes over a pause the stop of the whole
+    # machine put: that one no longer removes it.
+    # shellcheck disable=SC2094
+    if [ -z "${DELIVER_STOP_ALL:-}" ] && pause_put_by_all "$file"; then
+        (
+            flock 7
+            kept=$(awk -v mark="$PAUSE_BY_ALL" '$0 != mark' "$file")
+            printf '%s\n' "$kept" > "$file"
+        ) 7>> "$file"
+    fi
 else
     now > "$file"
     echo "pause posée ($file) : plus aucun passage de la boucle ne lance, ne reprend ni n'arrête de session."
@@ -127,13 +261,21 @@ status_of() {
     jq -r --argjson number "$((10#$1))" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
 }
 
-# $1: what the stop did to the delivery; $2: what happened to its session.
+# $1: what the stop did to the delivery; $2: what happened to its session. The
+# way to start again depends on the pauses really put: the machine's as well,
+# when it is paused (a stop of the whole machine, or of one repository during
+# a pause of the machine).
 comment_body() {
+    local by="un arrêt d'urgence (\`deliver-stop\`)" resume="retire la pause du dépôt (\`deliver-stop --resume\`)"
+    [ -z "${DELIVER_STOP_ALL:-}" ] || by="un arrêt d'urgence de la machine (\`deliver-stop --all\`)"
+    if [ -e "$(global_pause_file)" ]; then
+        resume="lève la pause de la machine (\`/deliver:auto resume\`) et, si le dépôt reste en pause (\`deliver-stop --check\`), la sienne (\`deliver-stop --resume\`)"
+    fi
     cat <<EOF
 <!-- deliver:stopped -->
-La livraison a été $1 par un arrêt d'urgence (\`deliver-stop\`) : $2. Le worktree, la branche et la PR éventuelle restent en place : rien n'a été supprimé ni poussé.
+La livraison a été $1 par $by : $2. Le worktree, la branche et la PR éventuelle restent en place : rien n'a été supprimé ni poussé.
 
-Pour la relancer : retire la pause du dépôt (\`deliver-stop --resume\`), puis remets le ticket en « $STATUS_READY » dans le projet. La livraison reprendra dans son worktree, depuis ses commits et les commentaires de l'issue.
+Pour la relancer : $resume, puis remets le ticket en « $STATUS_READY » dans le projet. La livraison reprendra dans son worktree, depuis ses commits et les commentaires de l'issue.
 EOF
 }
 
@@ -466,7 +608,11 @@ if [ "$failed" -ne 0 ]; then
     else
         echo "Rien n'a été supprimé ni poussé. La pause a été retirée pendant l'arrêt : la boucle peut repartir."
     fi
+elif [ -n "${DELIVER_STOP_ALL:-}" ]; then
+    # A stop of the whole machine says itself how to start again.
+    echo "Rien n'a été supprimé ni poussé. Issues coupées ou mises en attente à remettre en « $STATUS_READY » pour les relancer, une fois la pause levée."
 else
     echo "Rien n'a été supprimé ni poussé. Pour reprendre : deliver-stop --resume dans ce dépôt (ou rm $file), puis remets les issues coupées ou mises en attente en « $STATUS_READY »."
+    [ ! -e "$(global_pause_file)" ] || echo "La machine est aussi en pause : /deliver:auto resume la lève."
 fi
 exit "$failed"

@@ -38,6 +38,23 @@ global_pause_notice() {
     echo "machine en pause${since:+ depuis $since} ($file) : aucun passage ne lance, reprend ni arrête rien. Pour reprendre : /deliver:auto resume."
 }
 
+# Puts the pause of the machine, with its UTC time. Returns 0 when put now, 3
+# when it was already there, 1 when it cannot be written (why, on stderr).
+put_global_pause() {
+    local file
+    file=$(global_pause_file)
+    [ ! -e "$file" ] || return 3
+    if ! mkdir -p "$(dirname "$file")" 2> /dev/null; then
+        echo "dossier $(dirname "$file") non créé" >&2
+        return 1
+    fi
+    # noclobber: of two pauses put at once, the first keeps its time.
+    ( set -C; date -u +%Y-%m-%dT%H:%M:%SZ > "$file" ) 2> /dev/null && return 0
+    [ ! -e "$file" ] || return 3
+    echo "$file non écrit" >&2
+    return 1
+}
+
 worker_lock_file() {
     echo "$(deliver_state_dir)/worker.lock"
 }
