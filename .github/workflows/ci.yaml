@@ -20,5 +20,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # Same version as the machines that run deliver-run verify: Ubuntu's
+      # package (0.9) flags what 0.11 lets through, so a PR green locally failed here.
+      - name: Installer ShellCheck 0.11.0
+        env:
+          VERSION: v0.11.0
+          SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+        run: |
+          archive="shellcheck-$VERSION.linux.x86_64.tar.xz"
+          curl -fsSLo "$archive" "https://github.com/koalaman/shellcheck/releases/download/$VERSION/$archive"
+          echo "$SHA256  $archive" | sha256sum -c -
+          tar -xJf "$archive"
+          sudo install "shellcheck-$VERSION/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
       - name: ShellCheck
         run: shellcheck bin/* lib/*.sh hooks/*.sh tests/*.sh tests/stubs/stub
