@@ -15,7 +15,7 @@ def found($path): (try getpath($path) catch null) != null;
 $effective | leaves
 | .path as $path | ($path | join(".")) as $key
 | if $env[$key] then .value = $env[$key].value | .origin = $env[$key].name
-  elif $path[0] == "loop" and ($local | found($path)) then .origin = "local"
+  elif ($path[0] == "loop" or $path[0] == "session") and ($local | found($path)) then .origin = "local"
   elif ($shared | found($path)) then .origin = "dépôt"
   else .origin = "défaut" end
 | "\($key) = \(.value | tojson) (\(.origin))"'

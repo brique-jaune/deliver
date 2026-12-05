@@ -25,6 +25,7 @@ setup_repo() {
     export AUTO_DELIVER_PROJECTS_DIR="$SANDBOX/projects"
     export STUB_DIR="$SANDBOX/stubs"
     export STUB_LOG="$SANDBOX/stub.log"
+    export XDG_STATE_HOME="$SANDBOX/state"
     unset DELIVER_CONFIG AUTO_DELIVER_LOCK_HELD AUTO_DELIVER_MAX AUTO_DELIVER_STALL_MINUTES
     CONFIG="$SANDBOX/main/.claude/deliver.json"
     write_config
@@ -73,6 +74,11 @@ add_worktree() {
     local branch="${2:-worktree-$name}"
     git -C "$SANDBOX/main" worktree add -q -b "$branch" "$SANDBOX/main/.claude/worktrees/$name" main
     echo "$SANDBOX/main/.claude/worktrees/$name"
+}
+
+# Where deliver-tick writes the delivery sessions' settings for the main repository.
+session_settings_dir() {
+    echo "$XDG_STATE_HOME/deliver/main-$(printf '%s' "$SANDBOX/main/.git" | sha256sum | cut -c1-12)"
 }
 
 stub_output() {

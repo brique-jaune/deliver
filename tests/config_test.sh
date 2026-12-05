@@ -209,9 +209,30 @@ test_each_invalid_local_value_is_reported() {
     assert_local_invalid '{"loop": {"stallMinutes": "45"}}' "loop.stallMinutes"
     assert_local_invalid '{"loop": {"parallel": 3}}' "loop.parallel : clé inconnue"
     assert_local_invalid '{"loop": 3}' "loop : objet attendu"
-    assert_local_invalid '{"board": {"owner": "globex"}}' "board : seule la clé loop se règle localement"
     assert_local_invalid '[]' "réglages locaux illisibles"
     assert_local_invalid '{"loop":' "réglages locaux illisibles"
+}
+
+test_local_file_sets_the_delivery_sessions() {
+    write_local '{"session": {"tokenCommand": "cat token", "settings": {"sandbox": {"enabled": true}}}}'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "code de sortie"
+    assert_eq "cat token" "$("$CONFIG_BIN" get .session.tokenCommand)" "commande du jeton"
+    assert_eq "true" "$("$CONFIG_BIN" get .session.settings.sandbox.enabled)" "réglages des sessions"
+}
+
+test_delivery_sessions_are_refused_in_the_shared_file() {
+    assert_invalid '.session = {tokenCommand: "cat shared"}' "session : se règle dans .claude/deliver.local.json, jamais dans le fichier partagé"
+}
+
+test_each_invalid_session_value_is_reported() {
+    assert_local_invalid '{"session": 3}' "session : objet attendu"
+    assert_local_invalid '{"session": {"tokenCommand": ""}}' "session.tokenCommand : chaîne non vide attendue"
+    assert_local_invalid '{"session": {"tokenCommand": 3}}' "session.tokenCommand : chaîne non vide attendue"
+    assert_local_invalid '{"session": {"settings": []}}' "session.settings : objet attendu"
+    assert_local_invalid '{"session": {"settings": {"env": "x"}}}' "session.settings.env : objet attendu"
+    assert_local_invalid '{"session": {"token": "x"}}' "session.token : clé inconnue"
+    assert_local_invalid '{"board": {"owner": "globex"}}' "board : seules les clés loop et session se règlent localement"
 }
 
 test_shared_file_is_validated_without_the_local_one() {
@@ -252,6 +273,14 @@ test_show_lists_files_and_effective_values_with_their_origin() {
     assert_contains "$output" 'loop.stallMinutes = 45 (défaut)' "défaut de loop"
     assert_contains "$output" 'conventions = ["AGENTS.md","docs/"] (dépôt)' "tableau"
     assert_contains "$output" 'commands.verify = "true" (dépôt)' "commande"
+}
+
+test_show_gives_the_delivery_sessions_a_local_origin() {
+    local output
+    write_local '{"session": {"tokenCommand": "cat token", "settings": {"sandbox": {"enabled": true}}}}'
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_contains "$output" 'session.tokenCommand = "cat token" (local)' "commande du jeton"
+    assert_contains "$output" 'session.settings.sandbox.enabled = true (local)' "réglages des sessions"
 }
 
 test_show_without_local_file_says_so() {

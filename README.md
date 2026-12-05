@@ -41,7 +41,7 @@ Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la 
 
 ## Commandes
 
-- `/deliver:setup` : configure le dépôt courant (board, rôle de chaque colonne, commandes du projet, conventions, permissions). Interactif, rejouable : chaque question propose la valeur actuelle, rien n'est écrit sans accord.
+- `/deliver:setup` : configure le dépôt courant (board, rôle de chaque colonne, commandes du projet, conventions, sessions de livraison restreintes, permissions). Interactif, rejouable : chaque question propose la valeur actuelle, rien n'est écrit sans accord.
 - `/deliver:config` : affiche la configuration effective du dépôt courant, une ligne par valeur avec son origine (`dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`). Lecture seule.
 - `/deliver:prepare <#issue>` : réécrit l'issue en ticket prêt à livrer (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et pose dans un commentaire de l'issue (`<!-- deliver:questions -->`) les questions dont seul l'humain a la réponse ; à relancer après les réponses, qu'il intègre au ticket. Lecture seule du dépôt, ne touche pas au board et refuse une issue « prête » ou « en cours », que la boucle prendrait pendant la préparation : passer l'issue dans la colonne « prête » reste un geste humain. Interactif : `gh issue edit` demande l'autorisation, il n'a pas d'entrée dans les permissions ci-dessous.
 - `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avant la PR, un test E2E, confié à un agent de test s'il y en a un parmi les agents disponibles (sinon `general-purpose`), peuple la base de l'environnement du worktree avec les données que demande la fonctionnalité, essaie chaque acceptance criterion comme un utilisateur, corrige les écarts et poste le tableau des essais (critère, procédure, résultat, conformité) dans un commentaire de l'issue (`<!-- deliver:e2e -->`), avec, si la livraison change l'interface, les captures qui le prouvent dans une section dépliable (aucune pour une refacto ou un ajout côté serveur) ; un écart insoluble passe par un humain. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
@@ -109,13 +109,33 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 
 ### Réglages locaux : `.claude/deliver.local.json`
 
-Chaque utilisateur peut régler la boucle pour sa machine sans toucher au fichier versionné : `.claude/deliver.local.json`, à la racine du dépôt principal, jamais commité (à ajouter au `.gitignore` du dépôt cible). Seule la clé `loop` s'y règle ; chaque valeur donnée remplace celle de `.claude/deliver.json`, les autres restent celles du fichier partagé ou les défauts.
+Chaque utilisateur peut régler la boucle pour sa machine sans toucher au fichier versionné : `.claude/deliver.local.json`, à la racine du dépôt principal, jamais commité (à ajouter au `.gitignore` du dépôt cible). Deux clés s'y règlent : `loop`, dont chaque valeur donnée remplace celle de `.claude/deliver.json` (les autres restent celles du fichier partagé ou les défauts), et `session`, qui ne se règle qu'ici (voir plus bas).
 
 ```json
 { "loop": { "interval": "2m", "maxParallel": 4 } }
 ```
 
-Il est lu depuis le dépôt principal même dans un worktree ; la variable `DELIVER_LOCAL_CONFIG` impose un autre fichier. Ses valeurs suivent les règles du tableau ci-dessus ; une clé hors de `loop`, ou inconnue dans `loop`, est refusée. `deliver-config check` le nomme quand il existe, `deliver-config path --local` donne son chemin.
+Il est lu depuis le dépôt principal même dans un worktree ; la variable `DELIVER_LOCAL_CONFIG` impose un autre fichier. Ses valeurs suivent les règles du tableau ci-dessus ; une autre clé que `loop` et `session`, ou une clé inconnue dans l'une d'elles, est refusée, comme une clé `session` dans `.claude/deliver.json`. `deliver-config check` le nomme quand il existe, `deliver-config path --local` donne son chemin.
+
+### Sessions de livraison restreintes : clé `session`
+
+Par défaut, une session de livraison agit avec le jeton `gh` de l'humain et peut lire tout ce qu'il peut lire. La clé `session` des réglages locaux la restreint (modèle de menace et raisons : `docs/design.md`, « Modèle de menace » ; `/deliver:setup` guide la mise en place) :
+
+```json
+{
+  "session": {
+    "tokenCommand": "cat ~/.config/deliver/token",
+    "settings": { "sandbox": { "enabled": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true } }
+  }
+}
+```
+
+| Clé | Rôle |
+|---|---|
+| `session.tokenCommand` | ligne de shell, lancée à la racine du dépôt principal, dont la première ligne de sortie est le jeton des sessions de livraison : celui d'un compte machine au rôle `Write`, jamais celui de l'humain |
+| `session.settings` | réglages Claude Code (objet) des seules sessions de livraison : bac à sable, refus de lecture des identifiants de l'humain, refus d'écriture des fichiers d'où du code tournerait hors du bac à sable ; `env`, s'il est donné, est un objet |
+
+Quand `session` est réglée, `deliver-tick` écrit à chaque passage qui lance ou reprend une session un fichier de réglages privé (dossier `700`, fichier `600`), hors du dépôt où les sessions peuvent écrire : `${XDG_STATE_HOME:-~/.local/state}/deliver/<dépôt>-<empreinte>/settings.json` (`deliver-session path` le donne). Il contient `session.settings` (avec `sandbox.failIfUnavailable` à `true` dès qu'un bac à sable y est donné, sauf `enabled` ou `failIfUnavailable` à `false` : sans ses dépendances, le bac à sable se désactiverait sur un simple avertissement, et la session refuse plutôt de démarrer ; sous Linux, `deliver-tick` vérifie d'abord `bwrap` et `socat`, et arrête le passage s'il en manque un : « passage arrêté : bac à sable indisponible (socat absent) »), plus, avec `tokenCommand`, un bloc `env` qui remplace les mêmes clés de `session.settings.env` : `GH_TOKEN` et `GITHUB_TOKEN` (le jeton restreint), `GH_CONFIG_DIR` (dossier vide à part : `gh` ne lit pas la configuration de l'humain), `GIT_CONFIG_*` (`git` passe par HTTPS avec `gh auth git-credential`, les adresses SSH de GitHub réécrites), `GIT_SSH_COMMAND=false` et `SSH_AUTH_SOCK` vide (ni SSH ni agent SSH de l'humain). Chaque lancement et chaque reprise reçoit `--settings <ce fichier>` : le jeton ne passe jamais dans les arguments d'un processus. Un `tokenCommand` en échec ou à la sortie vide arrête le passage avant tout lancement ou arrêt de session (« passage arrêté : jeton des sessions illisible (session.tokenCommand : <raison>) »). Sans `session`, le fichier est supprimé s'il en reste un.
 
 Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. Toute autre clé de `commands` doit être une chaîne.
 
@@ -158,6 +178,7 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 | `deliver-clean` | ménage des worktrees `deliver-*` terminés |
 | `deliver-progress <N> <fichier>` | écrit ou réécrit le commentaire de suivi de l'issue (`<!-- deliver:progress -->`) |
 | `deliver-captures <N> <image>...` | publie les captures du test E2E sur la branche `deliver-e2e-captures` de origin et affiche une URL par image, figée sur le commit, pour le commentaire `<!-- deliver:e2e -->` |
+| `deliver-session settings \| path` | écrit le fichier de réglages des sessions de livraison (clé `session`) et affiche son chemin, comme `deliver-tick` avant un lancement (code 78 sans clé `session`), ou donne seulement son chemin ; pour l'essai de `/deliver:setup` |
 | `deliver-board projects \| create \| field \| add-options` | aides de `/deliver:setup` (projets d'un propriétaire, création et lien au dépôt, options du champ de statut, ajout d'options en gardant leurs identifiants) |
 
 ## Permissions
@@ -177,6 +198,7 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
       "Bash(deliver-progress *)",
       "Bash(deliver-captures *)",
       "Bash(deliver-board *)",
+      "Bash(deliver-session *)",
       "Bash(gh issue view *)",
       "Bash(gh issue comment *)",
       "Bash(gh issue list *)",
@@ -201,9 +223,11 @@ Seules les commandes que les sessions lancent elles-mêmes y figurent : les appe
 
 `/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé, miroir ou de suppression de branche distante (abréviations et grappes d'options courtes comprises, `-fu` par exemple), `git reset --hard` et ses abréviations, `git clean -f` ou `--force`, et `gh pr merge`, même avec des options entre `pr` et `merge`.
 
+Ces filtres ne reconnaissent que des formes de commandes : une session détournée les contourne (`gh api` vers l'API de fusion, par exemple). Ce qui l'en empêche vraiment, c'est l'identité restreinte et l'isolation de la clé `session`, avec les règles du dépôt que guide `/deliver:setup`.
+
 ## État
 
-Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
+Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Avec la clé `session`, le fichier de réglages des sessions de livraison vit dans `${XDG_STATE_HOME:-~/.local/state}/deliver/`, hors du dépôt, réécrit à chaque passage qui lance une session. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
 
 ## Développement
 
