@@ -54,5 +54,14 @@ fi
 if matches "\bdeliver-repos\s+['\"]?remove['\"]?(?=\s|$|[;&|)])"; then
     block "désinscrire un dépôt de la machine revient à l'humain (deliver-repos remove)."
 fi
+# The system timer of the machine: only reading it is left (deliver-timer
+# check or status, systemctl status, crontab -l), whatever the tool.
+timer_files="(systemd/+user/+deliver-tick\b|\.local/+bin/+deliver-tick-run\b)"
+if matches "\bdeliver-timer\s+['\"]?(install|remove)['\"]?(?=\s|$|[;&|)])" \
+    || matches "\bsystemctl\b$segment\b(disable|stop|mask|kill|enable|reenable|start|restart|try-restart|reload|reload-or-restart|edit|revert|link|preset|set-property)\b$segment\bdeliver-tick\b" \
+    || matches "\b(rm|mv|cp|ln|truncate|unlink|tee|sed)\b$segment$timer_files|>\s*['\"]?\S*$timer_files" \
+    || matches "(^|[;&|(]|\\$\\()\s*(sudo\s+)?(\S*/)?crontab\b(?!\s+-l\b)"; then
+    block "installer, arrêter ou retirer le timer de la machine revient à l'humain (/deliver:auto, /deliver:auto timer remove)."
+fi
 
 exit 0

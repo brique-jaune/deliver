@@ -74,7 +74,7 @@ if ! [[ "$global_max" =~ ^[0-9]+$ ]] || [ "$((10#$global_max))" -lt 1 ]; then
     exit 1
 fi
 global_max=$((10#$global_max))
-projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
+projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}
 here=$(main_root 2> /dev/null || true)
 [ -z "$here" ] || here=$(cd "$here" 2> /dev/null && pwd -P) || here=""
 unset DELIVER_CONFIG DELIVER_LOCAL_CONFIG

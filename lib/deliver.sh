@@ -51,7 +51,7 @@ def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
 def loop_error($key; $value):
     if $key == "interval" then
-        if ($value | type == "string" and test("^[0-9]+[smhd]$")) then empty else "loop.interval : durée au format de /loop attendue (5m, 1h…)" end
+        if ($value | type == "string" and test("^0*[1-9][0-9]*[smhd]$")) then empty else "loop.interval : durée non nulle au format de /loop attendue (5m, 1h…)" end
     elif $key == "maxParallel" or $key == "stallMinutes" then
         if ($value | positive) then empty else "loop.\($key) : entier positif attendu" end
     else "loop.\($key) : clé inconnue" end;'

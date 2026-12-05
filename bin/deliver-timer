@@ -1,0 +1,600 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# The system timer of the machine's loop: one timer for the whole machine, that
+# runs the worker (deliver-tick) every loop.interval of the machine settings,
+# without a Claude session. Runs from any directory.
+
+usage() {
+    cat >&2 <<'EOF'
+usage : deliver-timer check | install [--systemd | --cron] | remove | status
+EOF
+    exit 2
+}
+
+[ $# -ge 1 ] || usage
+command_name=$1
+shift
+
+units_dir="$HOME/.config/systemd/user"
+service_unit="deliver-tick.service"
+timer_unit="deliver-tick.timer"
+service_file="$units_dir/$service_unit"
+timer_file="$units_dir/$timer_unit"
+launcher="$HOME/.local/bin/deliver-tick-run"
+log_file="$(deliver_state_dir)/tick.log"
+registry="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+plugin_root=$(cd "$DELIVER_BIN/.." && pwd -P)
+wsl_interop=${AUTO_DELIVER_WSL_INTEROP:-/proc/sys/fs/binfmt_misc/WSLInterop}
+proc_version=${AUTO_DELIVER_PROC_VERSION:-/proc/version}
+cron_tag="# deliver-tick"
+
+systemd_ok() {
+    command -v systemctl > /dev/null 2>&1 && systemctl show-environment --user > /dev/null 2>&1
+}
+
+cron_ok() {
+    command -v crontab > /dev/null 2>&1 || return 1
+    pgrep -x cron > /dev/null 2>&1 || pgrep -x crond > /dev/null 2>&1
+}
+
+# WSL_DISTRO_NAME is lost through sudo or ssh, and the interop entry is named
+# WSLInterop-late on some versions: the kernel's name tells it as well.
+on_wsl() {
+    [ -n "${WSL_DISTRO_NAME:-}" ] || [ -e "$wsl_interop" ] || [ -e "$wsl_interop-late" ] \
+        || grep -qi microsoft "$proc_version" 2> /dev/null
+}
+
+# Under WSL, cron is not offered: without systemd, nothing starts it again
+# once the instance has stopped.
+available_mode() {
+    if systemd_ok; then
+        echo systemd
+    elif ! on_wsl && cron_ok; then
+        echo cron
+    else
+        return 1
+    fi
+}
+
+no_timer() {
+    if ! on_wsl; then
+        echo "aucun timer système : ni systemd utilisateur (systemctl --user), ni démon cron actif. Garde /loop."
+    else
+        echo "aucun timer système : systemd utilisateur (systemctl --user) ne répond pas. Garde /loop."
+        echo "sous WSL, seul systemd fait tourner le timer : il s'active par [boot] systemd=true dans /etc/wsl.conf, puis wsl --shutdown depuis Windows."
+    fi
+    exit 78
+}
+
+# A mode asked for by name that the machine does not offer: says so, and the
+# other mode when it is possible.
+mode_unavailable() {
+    local message="$1" other
+    echo "$message"
+    if other=$(available_mode); then
+        echo "timer possible : $other (deliver-timer install --$other)."
+        exit 78
+    fi
+    no_timer
+}
+
+warnings() {
+    local mode="$1" linger
+    if on_wsl; then
+        echo "attention : sous WSL, le timer ne tourne que tant que l'instance WSL est allumée ; elle s'éteint environ une minute après la fermeture du dernier terminal qui l'utilise. Garde un terminal WSL ouvert pour que la boucle continue."
+    fi
+    # Without linger, the user's systemd stops with their last login session,
+    # even when something else keeps the WSL instance up.
+    if [ "$mode" = systemd ] && command -v loginctl > /dev/null 2>&1; then
+        linger=$(loginctl show-user "$(id -un)" -p Linger --value 2> /dev/null || true)
+        if [ "$linger" != yes ]; then
+            echo "attention : sans « linger », systemd arrête le timer à ta déconnexion ; pour qu'il tourne sans session ouverte : loginctl enable-linger $(id -un)"
+        fi
+    fi
+}
+
+# What the timer's environment lacks that a terminal has.
+environment_warnings() {
+    if [ -n "${SSH_AUTH_SOCK:-}" ]; then
+        echo "attention : les sessions lancées par le timer n'ont pas ton agent SSH ; un dépôt dont origin est en SSH ne pourra pas pousser : passe-le en HTTPS (gh auth setup-git)."
+    fi
+    echo "attention : une commande session.tokenCommand qui demande un agent (pass, gpg) échoue sans terminal ; le passage le dit dans ses comptes rendus (« jeton des sessions illisible »)."
+}
+
+quoted() {
+    local value=$1
+    printf "'%s'" "${value//\'/\'\\\'\'}"
+}
+
+# A line of crontab: `%` ends the command there, unless escaped.
+cron_escaped() {
+    local value=$1
+    printf '%s' "${value//%/\\%}"
+}
+
+# Specifiers of a unit file start with `%`.
+unit_escaped() {
+    local value=$1
+    printf '%s' "${value//%/%%}"
+}
+
+# loop.interval without its leading zeros (05m gives 5m).
+normalized_interval() {
+    local interval=$1
+    echo "$((10#${interval%?}))${interval: -1}"
+}
+
+interval_minutes() {
+    local interval=$1 count unit
+    count=$((10#${interval%?}))
+    unit=${interval: -1}
+    case "$unit" in
+        s) echo $(((count + 59) / 60)) ;;
+        m) echo "$count" ;;
+        h) echo $((count * 60)) ;;
+        d) echo $((count * 1440)) ;;
+    esac
+}
+
+# Cron has a minute for its smallest step: an interval in seconds is rounded up
+# to the minute, one that no step of cron gives (90m) to the next hour or day.
+cron_expression() {
+    local minutes hours days
+    minutes=$(interval_minutes "$1")
+    [ "$minutes" -ge 1 ] || minutes=1
+    if [ "$minutes" -eq 1 ]; then
+        echo "* * * * *"
+    elif [ "$minutes" -lt 60 ]; then
+        echo "*/$minutes * * * *"
+    elif [ "$minutes" -lt 1440 ]; then
+        hours=$(((minutes + 59) / 60))
+        if [ "$hours" -eq 1 ]; then
+            echo "0 * * * *"
+        else
+            echo "0 */$hours * * *"
+        fi
+    else
+        days=$(((minutes + 1439) / 1440))
+        if [ "$days" -eq 1 ]; then
+            echo "0 0 * * *"
+        else
+            echo "0 0 */$days * *"
+        fi
+    fi
+}
+
+# A step that does not divide the hour (or the day) restarts at each full hour
+# (or day): the last gap is shorter.
+cron_uneven() {
+    local minutes
+    minutes=$(interval_minutes "$1")
+    if [ "$minutes" -gt 1 ] && [ "$minutes" -lt 60 ]; then
+        [ $((60 % minutes)) -ne 0 ]
+    elif [ "$minutes" -ge 60 ] && [ "$minutes" -lt 1440 ]; then
+        [ $((minutes % 60)) -ne 0 ] || [ $((24 % (minutes / 60))) -ne 0 ]
+    elif [ "$minutes" -ge 1440 ]; then
+        [ $((minutes % 1440)) -ne 0 ] || [ "$minutes" -gt 1440 ]
+    else
+        return 1
+    fi
+}
+
+# The crontab, empty when the user has none; fails on any other error, so that
+# a table that cannot be read is never taken for an empty one and overwritten.
+crontab_lines() {
+    local table errors status=0
+    command -v crontab > /dev/null 2>&1 || return 0
+    errors=$(mktemp) || return 1
+    table=$(crontab -l 2> "$errors") || status=$?
+    if [ "$status" -ne 0 ]; then
+        if grep -qi "no crontab" "$errors"; then
+            rm -f "$errors"
+            return 0
+        fi
+        echo "deliver-timer : crontab illisible ($(head -n 1 "$errors")) : rien n'y est changé." >&2
+        rm -f "$errors"
+        return 1
+    fi
+    rm -f "$errors"
+    [ -z "$table" ] || printf '%s\n' "$table"
+}
+
+own_cron_line() {
+    [[ "$1" == *" $cron_tag" ]]
+}
+
+# Rewrites the crontab without the line of the timer, then with $1 if given.
+# Returns 1, untouched, when it has no such line and none is added; 2 when it
+# cannot be read or written.
+write_crontab() {
+    local new="${1:-}" line found=0 lines=() table
+    table=$(crontab_lines) || return 2
+    while IFS= read -r line; do
+        [ -n "$line" ] || [ -n "$table" ] || continue
+        if own_cron_line "$line"; then
+            found=1
+            continue
+        fi
+        lines+=("$line")
+    done <<< "$table"
+    [ "$found" -eq 1 ] || [ -n "$new" ] || return 1
+    [ -z "$new" ] || lines+=("$new")
+    # Nothing left: no crontab at all, as before the installation.
+    if [ "${#lines[@]}" -eq 0 ]; then
+        crontab -r || return 2
+        return 0
+    fi
+    {
+        for line in ${lines[@]+"${lines[@]}"}; do
+            printf '%s\n' "$line"
+        done
+    } | crontab - || return 2
+}
+
+cron_line() {
+    local table line
+    table=$(crontab_lines 2> /dev/null) || return 0
+    while IFS= read -r line; do
+        if own_cron_line "$line"; then
+            echo "$line"
+            return
+        fi
+    done <<< "$table"
+}
+
+systemd_installed() {
+    [ -f "$timer_file" ] || [ -f "$service_file" ]
+}
+
+installed() {
+    systemd_installed || [ -n "$(cron_line)" ]
+}
+
+remove_systemd_timer() {
+    systemd_installed || return 1
+    systemctl disable --user --now "$timer_unit" > /dev/null 2>&1 || true
+    rm -f "$timer_file" "$service_file"
+    systemctl daemon-reload --user > /dev/null 2>&1 || true
+    # Folders that the installation may have created go once empty.
+    rmdir "$units_dir" "$(dirname "$units_dir")" > /dev/null 2>&1 || true
+}
+
+# The launcher goes with the timer.
+remove_launcher() {
+    installed && return 0
+    rm -f "$launcher"
+    rmdir "$(dirname "$launcher")" > /dev/null 2>&1 || true
+}
+
+# The registry's paths are compared once resolved: ~/.claude may be a link.
+plugin_key() {
+    local key path
+    [ -f "$registry" ] || return 1
+    while IFS=$'\t' read -r key path; do
+        [ -n "$path" ] && [ -d "$path" ] || continue
+        if [ "$(cd "$path" && pwd -P)" = "$plugin_root" ]; then
+            echo "$key"
+            return
+        fi
+    done < <(jq -r '.plugins | to_entries[] | .key as $key | .value[]? | [$key, (.installPath // "")] | @tsv' "$registry" 2> /dev/null)
+}
+
+# The folder of the user's install of the plugin, the one the launcher runs.
+user_install() {
+    jq -r --arg plugin "$1" 'first((.plugins[$plugin] // [])[] | select(.scope == "user") | .installPath) // ""' "$registry" 2> /dev/null
+}
+
+# The launcher of the user's install, which the timer runs; this plugin's own
+# when that install has none.
+launcher_source() {
+    local key path
+    key=$(plugin_key) || key=""
+    if [ -n "$key" ]; then
+        path=$(user_install "$key")
+        if [ -n "$path" ] && [ -f "$path/lib/tick-run.sh" ]; then
+            echo "$path/lib/tick-run.sh"
+            return
+        fi
+    fi
+    echo "$DELIVER_LIB_DIR/tick-run.sh"
+}
+
+# The PATH of the timer, and so of the sessions that a pass launches: the
+# folders of the tools of the loop first, then those of the PATH of the
+# installation, which the projects' commands need (node, cargo…), minus the
+# plugin folders of Claude Code, which change at each update.
+timer_path() {
+    local tool dir dirs=() known plugins_dir entries=()
+    plugins_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/"
+    for tool in gh claude jq git flock; do
+        if ! dir=$(command -v "$tool"); then
+            echo "deliver-timer : $tool introuvable sur le PATH" >&2
+            return 1
+        fi
+        entries+=("$(dirname "$dir")")
+    done
+    IFS=: read -r -a dirs <<< "$PATH"
+    entries+=(${dirs[@]+"${dirs[@]}"} /usr/local/bin /usr/bin /bin)
+    dirs=()
+    for dir in "${entries[@]}"; do
+        case "$dir" in
+            /*) ;;
+            *) continue ;;
+        esac
+        case "$dir/" in
+            "$plugins_dir"*) continue ;;
+        esac
+        for known in ${dirs[@]+"${dirs[@]}"}; do
+            [ "$known" = "$dir" ] && continue 2
+        done
+        dirs+=("$dir")
+    done
+    (IFS=:; echo "${dirs[*]}")
+}
+
+# The variables of the timer's environment besides PATH, as NAME=value lines:
+# the registry, the settings, the inbox, the pause and the lock of the machine
+# are found where this shell finds them.
+timer_environment() {
+    local name
+    echo "DELIVER_PLUGIN=$1"
+    for name in CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_STATE_HOME; do
+        [ -z "${!name:-}" ] || echo "$name=${!name}"
+    done
+}
+
+check_failed() {
+    echo "deliver-timer : vérification en échec dans l'environnement du timer : gh ou claude introuvable ou non connecté hors d'un terminal (gh auth status, claude auth status). Corrige, puis relance l'installation." >&2
+    remove_launcher
+    exit 1
+}
+
+# Keeps a copy of the unit files in place, to put them back if the new ones
+# cannot be activated.
+backup_units() {
+    backup=$(mktemp -d)
+    [ ! -f "$service_file" ] || cp -p "$service_file" "$backup/"
+    [ ! -f "$timer_file" ] || cp -p "$timer_file" "$backup/"
+}
+
+restore_units() {
+    rm -f "$service_file" "$timer_file"
+    if [ -n "$(ls -A "$backup")" ]; then
+        cp -p "$backup"/* "$units_dir/"
+        systemctl daemon-reload --user > /dev/null 2>&1 || true
+        systemctl restart --user "$timer_unit" > /dev/null 2>&1 || true
+    else
+        systemctl daemon-reload --user > /dev/null 2>&1 || true
+        rmdir "$units_dir" "$(dirname "$units_dir")" > /dev/null 2>&1 || true
+    fi
+    rm -rf "$backup"
+}
+
+install_systemd() {
+    local interval="$1" path="$2" plugin="$3" variable output
+    local options=(-E "PATH=$path")
+    while IFS= read -r variable; do
+        options+=(-E "$variable")
+    done < <(timer_environment "$plugin")
+    systemd-run --user --wait --pipe --quiet --collect --working-directory="$HOME" "${options[@]}" "$launcher" --check < /dev/null >&2 || check_failed
+
+    mkdir -p "$units_dir"
+    backup_units
+    {
+        echo "# Écrit par deliver-timer : un passage du worker de la machine (deliver-tick), qui suit tous les dépôts inscrits."
+        echo "[Unit]"
+        echo "Description=Passage de la boucle deliver de la machine"
+        echo
+        echo "[Service]"
+        echo "Type=oneshot"
+        echo "WorkingDirectory=%h"
+        echo "Environment=\"PATH=$(unit_escaped "$path")\""
+        while IFS= read -r variable; do
+            echo "Environment=\"$(unit_escaped "$variable")\""
+        done < <(timer_environment "$plugin")
+        echo "ExecStart=%h/.local/bin/deliver-tick-run"
+        echo "# Un passage lance des sessions (claude --bg, et son démon s'il ne tourne pas) :"
+        echo "# elles restent en vie après la fin du passage."
+        echo "KillMode=process"
+        echo "TimeoutStartSec=15min"
+    } > "$service_file"
+    {
+        echo "# Écrit par deliver-timer : la boucle deliver de la machine."
+        echo "[Unit]"
+        echo "Description=Boucle deliver de la machine"
+        echo
+        echo "[Timer]"
+        echo "OnActiveSec=$interval"
+        echo "OnUnitActiveSec=$interval"
+        echo "AccuracySec=1s"
+        echo
+        echo "[Install]"
+        echo "WantedBy=timers.target"
+    } > "$timer_file"
+    if ! output=$(systemctl daemon-reload --user 2>&1 && systemctl enable --user "$timer_unit" 2>&1 && systemctl restart --user "$timer_unit" 2>&1); then
+        echo "deliver-timer : activation du timer $timer_unit en échec${output:+ : $output} ; le timer d'avant reste en place." >&2
+        restore_units
+        remove_launcher
+        exit 1
+    fi
+    rm -rf "$backup"
+    # The cron line goes only once the units run.
+    local removed=0
+    write_crontab > /dev/null || removed=$?
+    if [ "$removed" -eq 2 ]; then
+        echo "deliver-timer : la ligne cron de la machine n'a pas pu être retirée : retire-la à la main (crontab -e), sinon chaque passage part deux fois." >&2
+    fi
+
+    echo "timer systemd installé pour la machine : un passage toutes les $interval, sans session Claude, pour tous les dépôts inscrits (deliver-repos list)."
+    echo "comptes rendus : journalctl --user -u $service_unit"
+    echo "prochain passage : systemctl --user list-timers $timer_unit"
+    echo "retrait : /deliver:auto timer remove (deliver-timer remove)"
+}
+
+install_cron() {
+    local interval="$1" path="$2" plugin="$3" expression variable line
+    local environment=(HOME="$HOME" PATH="$path")
+    while IFS= read -r variable; do
+        environment+=("$variable")
+    done < <(timer_environment "$plugin")
+    (cd "$HOME" && env -i "${environment[@]}" "$launcher" --check < /dev/null >&2) || check_failed
+
+    expression=$(cron_expression "$interval")
+    line="$expression PATH=$(quoted "$path")"
+    while IFS= read -r variable; do
+        line="$line ${variable%%=*}=$(quoted "${variable#*=}")"
+    done < <(timer_environment "$plugin")
+    line="$line DELIVER_TICK_LOG=$(quoted "$log_file") $(quoted "$launcher") $cron_tag"
+    if ! write_crontab "$(cron_escaped "$line")"; then
+        echo "deliver-timer : crontab non écrite ; le timer d'avant reste en place." >&2
+        remove_launcher
+        exit 1
+    fi
+    # The systemd timer goes only once the cron line is in.
+    remove_systemd_timer || true
+
+    echo "timer cron installé pour la machine : « $expression » (intervalle $interval), sans session Claude, pour tous les dépôts inscrits (deliver-repos list)."
+    if cron_uneven "$interval"; then
+        echo "attention : cron n'a que la minute pour pas et repart à chaque heure ou jour plein : avec $interval, les passages sont inégaux (« $expression »). Un intervalle qui divise l'heure ou le jour les régularise."
+    fi
+    echo "comptes rendus : $log_file (tail -f $(quoted "$log_file"))"
+    echo "retrait : /deliver:auto timer remove (deliver-timer remove)"
+}
+
+install_timer() {
+    local mode="" interval path plugin
+    case "${1:-}" in
+        "") mode=$(available_mode) || no_timer ;;
+        --systemd)
+            systemd_ok || mode_unavailable "systemd utilisateur indisponible (systemctl --user)."
+            mode=systemd
+            ;;
+        --cron)
+            if on_wsl; then
+                mode_unavailable "cron n'est pas proposé sous WSL : rien ne le relancerait après l'arrêt de l'instance."
+            fi
+            cron_ok || mode_unavailable "cron indisponible (crontab absent ou démon cron arrêté)."
+            mode=cron
+            ;;
+        *) usage ;;
+    esac
+    if ! load_machine_config; then
+        echo "deliver-timer : configuration de la machine invalide ($(machine_config_path)), à corriger par /deliver:setup ou à la main." >&2
+        exit 1
+    fi
+    interval=$(normalized_interval "$(machine_get .loop.interval)")
+    plugin=$(plugin_key) || plugin=""
+    if [ -z "$plugin" ]; then
+        echo "deliver-timer : le plugin de $plugin_root est absent du registre de Claude Code ($registry) : installe-le au niveau de l'utilisateur (README, Installation), puis lance l'installation du timer depuis une session où il est actif." >&2
+        exit 1
+    fi
+    if [ -z "$(user_install "$plugin")" ]; then
+        echo "deliver-timer : $plugin n'est installé que pour un projet ; le timer de la machine lance l'installation de l'utilisateur : claude plugin install $plugin --scope user" >&2
+        exit 1
+    fi
+    path=$(timer_path) || exit 1
+    mkdir -p "$(dirname "$launcher")"
+    install -m 755 "$(launcher_source)" "$launcher"
+    "install_$mode" "$interval" "$path" "$plugin"
+    warnings "$mode"
+    environment_warnings
+}
+
+remove_timer() {
+    local removed=() status=0
+    remove_systemd_timer && removed+=(systemd)
+    write_crontab > /dev/null || status=$?
+    case "$status" in
+        0) removed+=(cron) ;;
+        2) echo "deliver-timer : la ligne cron de la machine n'a pas pu être retirée : retire-la à la main (crontab -e)." >&2 ;;
+    esac
+    remove_launcher
+    if [ "${#removed[@]}" -eq 0 ]; then
+        [ "$status" -ne 2 ] || exit 1
+        echo "aucun timer système pour la machine."
+        return
+    fi
+    echo "timer ${removed[*]} retiré : plus aucun passage automatique sur la machine. Les sessions en cours continuent."
+    [ "$status" -ne 2 ] || exit 1
+}
+
+# Code 0: the machine's timer runs at the interval of the machine settings, with
+# the launcher of the user's install; 3: it is installed but does not run, runs
+# at another interval or with another launcher, or only half of it is there (a
+# new installation puts it right); 1: none.
+status_timer() {
+    local found=0 running=0 line interval wanted="" state next expression stale=""
+    if load_machine_config 2> /dev/null; then
+        wanted=$(normalized_interval "$(machine_get .loop.interval)")
+    fi
+    if ! cmp -s "$(launcher_source)" "$launcher"; then
+        stale="lanceur $launcher absent ou d'une autre version du plugin : réinstalle le timer."
+    fi
+    if [ -f "$timer_file" ] && [ -f "$service_file" ]; then
+        found=1
+        interval=$(sed -n 's/^OnUnitActiveSec=//p' "$timer_file")
+        state=""
+        next=""
+        if systemd_ok; then
+            state=$(systemctl is-active --user "$timer_unit" 2> /dev/null || true)
+            # A monotonic timer has no NextElapseUSecRealtime: its next start is
+            # the date that leads its line of list-timers (weekday, day, time, zone).
+            next=$(systemctl list-timers --user --no-legend --no-pager "$timer_unit" 2> /dev/null | awk 'NR == 1 && $1 != "-" && $1 != "n/a" { print $1, $2, $3, $4 }' || true)
+        fi
+        if [ "$state" != active ]; then
+            echo "timer systemd de la machine installé, mais il ne tourne pas (${state:-systemd utilisateur injoignable}) : réinstalle-le."
+        elif [ -n "$wanted" ] && [ "$interval" != "$wanted" ]; then
+            echo "timer systemd de la machine : un passage toutes les $interval, mais la configuration de la machine demande $wanted : réinstalle-le pour l'appliquer."
+        elif [ -n "$stale" ]; then
+            echo "timer systemd de la machine : un passage toutes les $interval, mais $stale"
+        else
+            echo "timer systemd de la machine : un passage toutes les $interval, prochain passage : ${next:-inconnu}"
+            running=1
+        fi
+        echo "comptes rendus : journalctl --user -u $service_unit"
+    elif systemd_installed; then
+        found=1
+        if [ -f "$timer_file" ]; then
+            echo "timer systemd de la machine installé en partie ($timer_unit sans $service_unit) : réinstalle-le, ou retire-le."
+        else
+            echo "timer systemd de la machine installé en partie ($service_unit sans $timer_unit) : réinstalle-le, ou retire-le."
+        fi
+    fi
+    line=$(cron_line)
+    if [ -n "$line" ]; then
+        found=1
+        expression=$(cut -d' ' -f1-5 <<< "$line")
+        if ! cron_ok; then
+            echo "timer cron de la machine installé (« $expression »), mais il ne tourne pas : aucun démon cron actif."
+        elif [ -n "$wanted" ] && [ "$expression" != "$(cron_expression "$wanted")" ]; then
+            echo "timer cron de la machine : « $expression », mais la configuration de la machine demande un passage toutes les $wanted : réinstalle-le pour l'appliquer."
+        elif [ -n "$stale" ]; then
+            echo "timer cron de la machine : « $expression », mais $stale"
+        else
+            echo "timer cron de la machine : « $expression »"
+            running=1
+        fi
+        echo "comptes rendus : $log_file"
+    fi
+    if [ "$found" -eq 0 ]; then
+        echo "aucun timer système pour la machine."
+        exit 1
+    fi
+    [ "$running" -eq 1 ] || exit 3
+}
+
+case "$command_name" in
+    check)
+        mode=$(available_mode) || no_timer
+        echo "timer possible : $mode"
+        warnings "$mode"
+        ;;
+    install) install_timer "$@" ;;
+    remove) remove_timer ;;
+    status) status_timer ;;
+    *) usage ;;
+esac
