@@ -29,7 +29,7 @@ DELIVER_RULES='
 def at(f): try f catch null;
 def filled: type == "string" and length > 0;
 def name: filled and (contains("\"") | not);
-def positive: type == "number" and . == floor and . > 0;
+def positive: type == "number" and . == floor and . >= 1;
 def texts: type == "array" and all(.[]; type == "string");
 def check(f; condition; message): if (at(f) | condition) then empty else message end;
 def loop_keys: ["interval", "maxParallel", "stallMinutes"];

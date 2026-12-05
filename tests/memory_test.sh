@@ -163,9 +163,12 @@ test_odd_tidy_stamps_make_the_tidy_due() {
     echo 99999999999999999999 > "$(memory_dir)/.tidied"
     "$MEMORY" due
     assert_eq "0" "$?" "tampon trop long : dû"
+    echo $(($(date +%s) + 60)) > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "1" "$?" "horloge reculée d'une minute : triée à l'instant"
     echo $(($(date +%s) + 30 * 86400)) > "$(memory_dir)/.tidied"
     "$MEMORY" due
-    assert_eq "0" "$?" "tampon dans le futur : dû"
+    assert_eq "0" "$?" "tampon loin dans le futur : dû"
     echo abc > "$(memory_dir)/.tidied"
     "$MEMORY" due
     assert_eq "0" "$?" "tampon illisible : dû"

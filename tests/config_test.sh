@@ -51,6 +51,9 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.memory.tidyDays = "7"' "memory.tidyDays"
     assert_invalid '.memory.tidyDays = 3651' "memory.tidyDays : entier de 1 à 3650 attendu"
     assert_invalid '.memory.tidyDays = false' "memory.tidyDays : entier de 1 à 3650 attendu"
+    printf '%s\n' "$(jq -c 'del(.memory)' "$CONFIG" | sed 's/^{/{"memory":{"tidyDays":1e-400},/')" > "$CONFIG"
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "1" "$?" "1e-400 refusé"
     assert_invalid '.memory = false' "memory : objet attendu"
     assert_invalid '.memory.tidyDays = 1e18' "memory.tidyDays"
     assert_invalid '.memory.tidyDays = 100000000000000000000' "memory.tidyDays"
