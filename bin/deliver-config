@@ -84,7 +84,7 @@ show() {
 }
 
 usage() {
-    echo "usage : deliver-config check | get <filtre jq> | show | machine [<filtre jq>] | path [--local | --machine]" >&2
+    echo "usage : deliver-config check | get [--main] <filtre jq> | show | machine [<filtre jq>] | path [--local | --machine]" >&2
     exit 1
 }
 
@@ -101,6 +101,18 @@ case "${1:-}" in
         [ ! -f "$(machine_config_path)" ] || echo "configuration de la machine : $(machine_config_path)"
         ;;
     get)
+        # --main: the main repository's file, as the loop reads it, rather than
+        # the copy of the worktree's branch, which may be older or changed by
+        # the delivery itself. DELIVER_CONFIG still prevails. Only loop_run
+        # sets it in a subshell, in the sourced library.
+        # shellcheck disable=SC2031
+        if [ "${2:-}" = "--main" ]; then
+            [ "$#" -eq 3 ] || usage
+            if [ -z "${DELIVER_CONFIG:-}" ] && root=$(main_root 2> /dev/null) && [ -f "$root/.claude/deliver.json" ]; then
+                export DELIVER_CONFIG="$root/.claude/deliver.json"
+            fi
+            shift
+        fi
         [ "$#" -eq 2 ] || usage
         load_config || exit 1
         config_get "$2"
