@@ -61,6 +61,12 @@ memory_note() {
     "$BIN_DIR/deliver-memory" write lesson "$SANDBOX/note.md" > /dev/null
 }
 
+# machine_max <N>: the global ceiling, in the machine settings.
+machine_max() {
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '{"loop": {"maxParallel": %s}}\n' "$1" > "$XDG_CONFIG_HOME/deliver/config.json"
+}
+
 transcript_aged() {
     mkdir -p "$AUTO_DELIVER_PROJECTS_DIR/some-project"
     touch -d "$2 minutes ago" "$AUTO_DELIVER_PROJECTS_DIR/some-project/$1-full.jsonl"
@@ -70,7 +76,7 @@ test_new_issue_is_launched() {
     local output
     issues 68
     output=$("$TICK")
-    assert_contains "$(stub_log)" "claude --bg -w deliver-68 -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$SANDBOX/main" "lancement"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$SANDBOX/main" "lancement"
     assert_contains "$(stub_log)" "gh project item-add 7 --owner acme --url https://github.com/acme/widgets/issues/68" "ajout au projet"
     assert_contains "$(stub_log)" "$(status_call "In progress")" "statut"
     assert_contains "$output" "#68 lancée" "compte rendu"
@@ -97,7 +103,8 @@ test_custom_columns_come_from_config() {
 
 test_loop_settings_come_from_config() {
     local output
-    config_set '.loop = {interval: "10m", maxParallel: 1, stallMinutes: 30}'
+    config_set '.loop = {stallMinutes: 30}'
+    machine_max 1
     issues 68 69
     output=$("$TICK")
     assert_contains "$output" "#68 lancée" "68"
@@ -121,7 +128,7 @@ test_integer_settings_written_otherwise_still_hold() {
 
 test_local_file_sets_the_ceiling() {
     local output
-    config_set '.loop.maxParallel = 1'
+    machine_max 3
     printf '%s\n' '{"loop": {"maxParallel": 2}}' > "$SANDBOX/main/.claude/deliver.local.json"
     issues 68 69 70
     output=$("$TICK")
@@ -130,15 +137,16 @@ test_local_file_sets_the_ceiling() {
     assert_contains "$output" "#70 en attente (plafond)" "70"
 }
 
-test_invalid_config_aborts_before_anything() {
+test_invalid_config_skips_the_repository() {
     local output
     config_set 'del(.statuses.done)'
     issues 68
     output=$("$TICK" 2>&1)
-    assert_eq "1" "$?" "code de sortie"
-    assert_contains "$output" "statuses.done" "erreur"
-    assert_contains "$output" "Lance /deliver:setup pour configurer ce dépôt." "renvoi"
-    assert_eq "" "$(stub_log)" "aucun appel"
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$output" "acme/widgets ignoré : configuration invalide (statuses.done" "erreur"
+    assert_contains "$output" "à corriger par /deliver:setup dans $SANDBOX/main" "renvoi"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
 
 test_launch_reports_the_session_id() {
@@ -203,7 +211,7 @@ test_existing_worktree_is_resumed() {
     worktree=$(add_worktree deliver-68)
     issues 68
     output=$("$TICK")
-    assert_contains "$(stub_log)" "claude --bg -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise"
+    assert_contains "$(stub_log)" "claude --bg -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "reprise"
     assert_not_contains "$(stub_log)" "-w deliver-68" "pas de nouveau worktree"
     assert_not_contains "$(stub_log)" "lock-flag-inherited claude --bg" "drapeau du verrou non hérité"
     assert_contains "$(stub_log)" "$(status_call "In progress")" "statut"
@@ -241,7 +249,7 @@ test_in_progress_with_dead_session_is_resumed() {
     worktree=$(add_worktree deliver-68)
     issues "68:In progress"
     output=$("$TICK")
-    assert_contains "$(stub_log)" "claude --bg -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise"
+    assert_contains "$(stub_log)" "claude --bg -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "reprise"
     assert_not_contains "$(stub_log)" "gh project item-edit" "statut inchangé"
     assert_contains "$output" "#68 reprise" "compte rendu"
 }
@@ -253,7 +261,7 @@ test_other_statuses_are_ignored() {
     no_open_pr
     output=$("$TICK")
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
-    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue" "$output" "compte rendu"
 }
 
 test_in_review_worktree_reports_its_review_url() {
@@ -263,7 +271,7 @@ test_in_review_worktree_reports_its_review_url() {
     issues "68:In review"
     no_open_pr
     output=$("$TICK")
-    assert_eq "#68 en revue, à tester sur https://review.test/deliver-68" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue, à tester sur https://review.test/deliver-68" "$output" "compte rendu"
     assert_contains "$(stub_log)" "review @$worktree" "lancée dans le worktree"
     assert_not_contains "$(stub_log)" "teardown" "worktree gardé"
     [ -d "$worktree" ] || fail "worktree supprimé"
@@ -276,7 +284,7 @@ test_failing_review_url_reports_no_url() {
     issues "68:In review"
     no_open_pr
     output=$("$TICK")
-    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue" "$output" "compte rendu"
 }
 
 test_in_review_without_worktree_is_silent() {
@@ -304,7 +312,7 @@ test_open_issues_of_the_repository_are_queried() {
 
 test_every_page_of_items_is_read() {
     local output
-    config_set '.loop.maxParallel = 5'
+    machine_max 5
     stub_repo
     stub_output gh.api-graphql "$(items_page "$(item_node 68 Ready)")$(items_page "$(item_node 69 Ready)")"
     output=$("$TICK")
@@ -340,7 +348,7 @@ test_review_url_uses_the_main_repository_config() {
     issues "68:In review"
     no_open_pr
     output=$("$TICK")
-    assert_eq "#68 en revue, à tester sur https://main.test" "$output" "configuration du dépôt principal"
+    assert_eq "acme/widgets#68 en revue, à tester sur https://main.test" "$output" "configuration du dépôt principal"
 }
 
 test_status_failure_is_reported() {
@@ -371,7 +379,7 @@ test_ceiling_limits_launches() {
     assert_contains "$output" "#68 lancée" "68"
     assert_contains "$output" "#69 lancée" "69"
     assert_contains "$output" "#70 en attente (plafond)" "70"
-    assert_not_contains "$(stub_log)" "deliver #70" "70 non lancée"
+    assert_not_contains "$(stub_log)" "deliver widgets#70" "70 non lancée"
 }
 
 test_manual_session_counts_toward_ceiling() {
@@ -440,7 +448,7 @@ test_done_session_back_to_ready_is_resumed() {
     sessions "$(session a1 "$worktree" background idle "done")"
     output=$("$TICK")
     assert_contains "$(stub_log)" "claude stop a1" "arrêt"
-    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise de la conversation"
+    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "reprise de la conversation"
     assert_contains "$(stub_log)" "$(status_call "In progress")" "statut"
     assert_contains "$output" "#68 reprise (session b2)" "compte rendu"
 }
@@ -454,7 +462,7 @@ test_paused_session_back_to_ready_is_resumed() {
     transcript_aged a1 5
     output=$("$TICK")
     assert_contains "$(stub_log)" "claude stop a1" "arrêt"
-    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise de la conversation"
+    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "reprise de la conversation"
     assert_not_contains "$(stub_log)" "-w deliver-68" "pas de nouveau worktree"
     assert_not_contains "$(stub_log)" "lock-flag-inherited claude --bg" "drapeau du verrou non hérité"
     assert_contains "$(stub_log)" "$(status_call "In progress")" "statut"
@@ -492,7 +500,7 @@ test_paused_session_without_id_is_relaunched() {
     stub_output claude.agents "[{\"pid\":1,\"id\":\"a1\",\"cwd\":\"$worktree\",\"kind\":\"background\",\"status\":\"idle\",\"state\":\"blocked\"}]"
     output=$("$TICK")
     assert_contains "$(stub_log)" "claude stop a1" "arrêt"
-    assert_contains "$(stub_log)" "claude --bg -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "nouvelle session"
+    assert_contains "$(stub_log)" "claude --bg -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "nouvelle session"
     assert_not_contains "$(stub_log)" "--resume" "aucune reprise de conversation"
     assert_contains "$output" "#68 reprise" "compte rendu"
 }
@@ -527,8 +535,24 @@ test_overlapping_tick_exits() {
     output=$("$TICK")
     assert_eq "0" "$?" "code de sortie"
     exec 8>&-
-    assert_contains "$output" "passage déjà en cours" "compte rendu"
-    assert_not_contains "$(stub_log)" "gh " "aucun appel à gh"
+    assert_contains "$output" "acme/widgets : passage déjà en cours dans ce dépôt" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "aucun statut"
+    [ -f "$XDG_STATE_HOME/deliver/inbox/acme__widgets__68" ] || fail "issue gardée dans l'inbox"
+}
+
+test_overlapping_worker_exits() {
+    local output
+    issues 68
+    mkdir -p "$XDG_STATE_HOME/deliver"
+    exec 8> "$XDG_STATE_HOME/deliver/worker.lock"
+    flock -n 8
+    output=$("$TICK")
+    assert_eq "0" "$?" "code de sortie"
+    exec 8>&-
+    assert_eq "passage déjà en cours" "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh api" "aucune lecture du board"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
 
 test_gh_failure_changes_nothing() {
@@ -569,8 +593,8 @@ test_dry_run_changes_nothing() {
     sessions "$(session a1 "$worktree" background idle waiting)"
     transcript_aged a1 50
     output=$("$TICK" --dry-run)
-    assert_contains "$output" "[essai] #68 lancée" "compte rendu"
-    assert_contains "$output" "[essai] #70 bloquée" "compte rendu bloquée"
+    assert_contains "$output" "[essai] acme/widgets#68 lancée" "compte rendu"
+    assert_contains "$output" "[essai] acme/widgets#70 bloquée" "compte rendu bloquée"
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
     assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
     assert_not_contains "$(stub_log)" "gh project item-edit" "aucun statut"
@@ -700,14 +724,16 @@ test_paused_loop_does_nothing() {
     transcript_aged a1 50
     output=$("$TICK") || code=$?
     assert_eq "0" "$code" "code de sortie"
-    assert_eq "boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
-    assert_eq "" "$(stub_log)" "aucun appel à gh ni à claude"
+    assert_eq "acme/widgets : boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
     assert_eq "1" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-69)" "aucun ménage"
 }
 
 test_paused_loop_names_the_issues_still_to_hand_back() {
     local output
     printf '2026-12-05T09:00:00Z\ncut 68 1\nlone 70\n' > "$SANDBOX/main/.git/deliver.paused"
+    stub_repo
     output=$("$TICK" 2>&1) || true
     assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z" "heure"
     assert_contains "$output" "(#68 #70) : relance deliver-stop" "issues nommées"
@@ -728,6 +754,7 @@ test_paused_loop_says_so_despite_an_invalid_config() {
     local output code=0
     pause_loop
     config_set 'del(.statuses.done)'
+    stub_repo
     output=$("$TICK" 2>&1) || code=$?
     assert_eq "0" "$code" "code de sortie"
     assert_contains "$output" "boucle en pause" "pause signalée"
@@ -739,8 +766,9 @@ test_paused_dry_run_says_so() {
     pause_loop
     issues 68
     output=$("$TICK" --dry-run)
-    assert_contains "$output" "[essai] boucle en pause" "compte rendu"
-    assert_eq "" "$(stub_log)" "aucun appel"
+    assert_contains "$output" "[essai] acme/widgets : boucle en pause" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
 
 test_session_matched_by_name_in_a_subdirectory_of_the_repo() {
@@ -792,7 +820,7 @@ test_paused_session_is_resumed_despite_same_number_in_another_repo() {
     output=$("$TICK")
     assert_not_contains "$(stub_log)" "claude stop a2" "session de l'autre dépôt gardée"
     assert_contains "$(stub_log)" "claude stop a1" "arrêt de la session en pause"
-    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver #68" "reprise de la bonne conversation"
+    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver widgets#68" "reprise de la bonne conversation"
     assert_contains "$output" "#68 reprise (session b2)" "compte rendu"
 }
 
@@ -866,7 +894,7 @@ test_review_conflict_launches_a_touch_up() {
     output=$("$TICK")
     assert_contains "$output" "#68 en revue : conflit avec main, retouche lancée" "compte rendu"
     assert_contains "$(stub_log)" "gh pr list --head worktree-deliver-68 --state open" "PR de la branche"
-    assert_contains "$(stub_log)" "claude --bg -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise dans le worktree"
+    assert_contains "$(stub_log)" "claude --bg -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "reprise dans le worktree"
     assert_contains "$(stub_log)" "$(status_call "In progress")" "statut"
 }
 
@@ -888,7 +916,7 @@ test_review_comments_before_last_report_are_already_handled() {
     open_pr MERGEABLE "$(comment OWNER 11:00 "renomme ce bouton")"
     issue_comments "$(comment OWNER 10:30 "<!-- deliver:done -->\\npremier")","$(comment OWNER 11:30 "<!-- deliver:done -->\\nsecond")"
     output=$("$TICK")
-    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue" "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
 
@@ -899,7 +927,7 @@ test_review_ignores_delivery_outsiders_and_bare_approvals() {
     open_pr MERGEABLE "$(comment NONE 12:00 "spam")" "$(review OWNER 12:00 APPROVED)","$(review MEMBER 12:00 DISMISSED "vieux")","$(review CONTRIBUTOR 12:00 COMMENTED "avis externe")"
     issue_comments "$(comment OWNER 12:00 "<!-- deliver:progress -->\\nsuivi")","$(comment OWNER 12:05 "<!-- deliver:stalled -->\\nbloquée")"
     output=$("$TICK")
-    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue" "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
 
@@ -915,7 +943,7 @@ test_review_issue_comment_without_report_counts_from_pr_creation() {
 
 test_review_touch_up_respects_the_cap() {
     local worktree output
-    config_set '.loop.maxParallel = 1'
+    machine_max 1
     worktree=$(add_worktree deliver-69)
     add_worktree deliver-68 > /dev/null
     issues "68:In review" "69:In progress"
@@ -935,7 +963,7 @@ test_review_with_open_session_is_not_relaunched() {
     open_pr CONFLICTING
     issue_comments
     output=$("$TICK")
-    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue" "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "gh pr list" "PR non lue"
     assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
@@ -946,7 +974,7 @@ test_review_without_open_pr_is_only_reported() {
     issues "68:In review"
     no_open_pr
     output=$("$TICK")
-    assert_eq "#68 en revue" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue" "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "gh issue view 68 --json comments" "issue non lue"
 }
 
@@ -956,7 +984,7 @@ test_review_read_failure_is_reported() {
     issues "68:In review"
     stub_exit gh.pr-list 1
     output=$("$TICK")
-    assert_eq "#68 en revue ; lecture de la PR en échec, conflits et commentaires non surveillés" "$output" "compte rendu"
+    assert_eq "acme/widgets#68 en revue ; lecture de la PR en échec, conflits et commentaires non surveillés" "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
 
@@ -990,7 +1018,7 @@ test_memory_tidy_is_not_launched_when_not_due() {
 test_memory_tidy_waits_for_a_free_place() {
     local output
     local worktree
-    config_set '.loop.maxParallel = 1'
+    machine_max 1
     memory_note
     worktree=$(add_worktree deliver-68)
     issues "68:In progress"
@@ -1005,7 +1033,7 @@ test_memory_tidy_waits_for_a_free_place() {
 
 test_due_memory_tidy_goes_before_a_ready_issue() {
     local output
-    config_set '.loop.maxParallel = 1'
+    machine_max 1
     memory_note
     issues 68
     sessions
@@ -1016,7 +1044,7 @@ test_due_memory_tidy_goes_before_a_ready_issue() {
 
 test_running_memory_tidy_takes_a_place() {
     local output
-    config_set '.loop.maxParallel = 1'
+    machine_max 1
     issues 68
     sessions "$(memory_session m1 background busy working)"
     output=$("$TICK")
@@ -1096,7 +1124,7 @@ test_dry_run_does_not_launch_the_memory_tidy() {
     issues
     sessions
     output=$("$TICK" --dry-run)
-    assert_contains "$output" "[essai] mémoire : tri lancé" "compte rendu"
+    assert_contains "$output" "[essai] acme/widgets : mémoire : tri lancé" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
     "$BIN_DIR/deliver-memory" due
     assert_eq "0" "$?" "toujours dû"
@@ -1116,7 +1144,7 @@ test_delivery_session_gets_its_token_and_settings_by_file() {
     file=$(session_settings_file)
     issues 68
     output=$("$TICK")
-    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$SANDBOX/main" "lancement avec les réglages"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$SANDBOX/main" "lancement avec les réglages"
     assert_not_contains "$(stub_log)" "tok-123" "jeton absent des arguments"
     assert_eq "$SANDBOX/main" "$(cat "$STUB_DIR/token.pwd")" "commande lancée à la racine du dépôt principal"
     assert_eq "tok-123" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
@@ -1140,7 +1168,7 @@ test_delivery_session_settings_without_token() {
     file=$(session_settings_file)
     issues 68
     "$TICK" > /dev/null
-    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver #68" "lancement avec les réglages"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver widgets#68" "lancement avec les réglages"
     assert_eq '{"sandbox":{"enabled":true,"failIfUnavailable":true}}' "$(jq -c . "$file")" "réglages seuls"
 }
 
@@ -1153,7 +1181,7 @@ test_resumed_session_gets_the_settings_file() {
     sessions "$(session a1 "$worktree" background idle blocked)"
     transcript_aged a1 5
     "$TICK" > /dev/null
-    assert_contains "$(stub_log)" "claude --bg --resume a1-full --settings $file -n deliver #68" "reprise avec les réglages"
+    assert_contains "$(stub_log)" "claude --bg --resume a1-full --settings $file -n deliver widgets#68" "reprise avec les réglages"
     assert_eq "tok-456" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
 }
 
@@ -1163,7 +1191,7 @@ test_dead_session_is_resumed_with_the_settings_file() {
     write_local '{"session": {"tokenCommand": "echo tok"}}'
     issues "68:In progress"
     "$TICK" > /dev/null
-    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "reprise avec les réglages"
+    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "reprise avec les réglages"
 }
 
 test_review_touch_up_gets_the_settings_file() {
@@ -1175,7 +1203,7 @@ test_review_touch_up_gets_the_settings_file() {
     issue_comments
     output=$("$TICK")
     assert_contains "$output" "#68 en revue : conflit avec main, retouche lancée" "compte rendu"
-    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$worktree" "retouche avec les réglages"
+    assert_contains "$(stub_log)" "claude --bg --settings $(session_settings_file) -n deliver widgets#68 --permission-mode auto --remote-control deliver widgets#68 /deliver:manual --auto #68 @$worktree" "retouche avec les réglages"
 }
 
 test_memory_tidy_gets_the_settings_file() {
@@ -1291,7 +1319,7 @@ test_settings_file_is_removed_once_the_sessions_are_not_set() {
     issues 68
     "$TICK" > /dev/null
     [ ! -e "$file" ] || fail "ancien fichier de réglages, avec son jeton, gardé"
-    assert_contains "$(stub_log)" "claude --bg -w deliver-68 -n deliver #68" "lancement sans réglages"
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 -n deliver widgets#68" "lancement sans réglages"
 }
 
 test_previous_settings_file_is_replaced() {
@@ -1350,7 +1378,7 @@ test_dry_run_reads_no_token() {
     output=$("$TICK" --dry-run)
     [ ! -e "$STUB_DIR/token.ran" ] || fail "commande du jeton lancée à l'essai"
     assert_eq "" "$(ls "$(session_settings_dir)" 2> /dev/null)" "aucun fichier de réglages"
-    assert_contains "$output" "[essai] #68 lancée" "compte rendu"
+    assert_contains "$output" "[essai] acme/widgets#68 lancée" "compte rendu"
 }
 
 test_token_command_is_not_run_without_launch() {

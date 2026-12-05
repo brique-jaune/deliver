@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+usage() {
+    echo "usage : deliver-repos add [<chemin>] | remove [<chemin> | <owner>/<repo>] | list" >&2
+    exit 1
+}
+
+# The main repository of a directory, as an absolute path without symbolic link.
+main_of() {
+    local common
+    common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2> /dev/null) || return 1
+    (cd "$(dirname "$common")" && pwd -P)
+}
+
+case "${1:-}" in
+    add)
+        [ "$#" -le 2 ] || usage
+        if [ -n "${2:-}" ]; then
+            root=$(main_of "$2") || { echo "pas un dépôt Git : $2" >&2; exit 1; }
+        else
+            root=$(main_root 2> /dev/null) || { echo "pas un dépôt Git : $PWD" >&2; exit 1; }
+            root=$(cd "$root" && pwd -P)
+        fi
+        if [ ! -f "$root/.claude/deliver.json" ]; then
+            echo "$root n'a pas de .claude/deliver.json : $DELIVER_SETUP_HINT" >&2
+            exit 1
+        fi
+        if [ -n "$(registry_name_of "$root")" ]; then
+            echo "déjà inscrit : $(registry_name_of "$root") ($root)"
+            exit 0
+        fi
+        AUTO_DELIVER_ROOT=$root register_here
+        ;;
+    remove)
+        [ "$#" -le 2 ] || usage
+        target=${2:-}
+        if [ -z "$target" ]; then
+            target=$(main_root 2> /dev/null) || { echo "pas un dépôt Git : $PWD" >&2; exit 1; }
+            target=$(cd "$target" && pwd -P)
+        elif [ -d "$target" ]; then
+            target=$(main_of "$target") || target=$(cd "$target" && pwd -P)
+        fi
+        if ! registry_remove "$target"; then
+            echo "pas inscrit : $target" >&2
+            exit 1
+        fi
+        echo "désinscrit : $target"
+        ;;
+    list)
+        [ "$#" -eq 1 ] || usage
+        lines=$(registry_lines)
+        if [ -z "$lines" ]; then
+            echo "aucun dépôt inscrit ($(registry_file))"
+            exit 0
+        fi
+        while IFS=$'\t' read -r path name; do
+            if [ ! -d "$path" ]; then
+                state="ignoré : dépôt absent"
+            elif [ ! -f "$path/.claude/deliver.json" ]; then
+                state="non suivi : pas de .claude/deliver.json"
+            elif errors=$(repo_config_json "$path" 2>&1 > /dev/null); then
+                state="suivi"
+            else
+                state="ignoré : configuration invalide${errors:+ ($errors)}"
+            fi
+            printf '%s\t%s\t%s\n' "$name" "$path" "$state"
+        done <<< "$lines"
+        ;;
+    *)
+        usage
+        ;;
+esac

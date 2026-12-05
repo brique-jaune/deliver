@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# The collectors that put issues in the inbox. Today only the board sweep, which
+# the worker also runs at each pass.
+usage() {
+    echo "usage : deliver-collect boards" >&2
+    exit 1
+}
+
+[ "$#" -eq 1 ] && [ "$1" = "boards" ] || usage
+tracked=$(tracked_repos)
+if [ -z "$tracked" ]; then
+    echo "aucun dépôt suivi ($(registry_file))"
+    exit 0
+fi
+status=0
+collect_boards "$tracked" > /dev/null || status=1
+exit "$status"
