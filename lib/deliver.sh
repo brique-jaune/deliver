@@ -174,6 +174,10 @@ load_config() {
     STATUS_DONE=$(config_get .statuses.done)
 }
 
+lock_file() {
+    echo "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/auto-deliver.lock"
+}
+
 # Outside the repository, which the sessions may write to (the Git folder of
 # the main repository holds their commits): a session must not be able to
 # change the settings of its next resume. One folder per repository.
@@ -266,12 +270,71 @@ missing_sandbox_tool() {
 
 take_lock() {
     [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ] && return 0
-    exec 9> "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/auto-deliver.lock"
+    exec 9> "$(lock_file)"
     if ! flock -n 9; then
         echo "passage déjà en cours"
         exit 0
     fi
     export AUTO_DELIVER_LOCK_HELD=1
+}
+
+# Waits at most $1 seconds for the lock, so that a pass already running ends
+# before going on; fails when it is still held.
+wait_lock() {
+    [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ] && return 0
+    exec 9> "$(lock_file)"
+    flock -w "$1" 9 || return 1
+    export AUTO_DELIVER_LOCK_HELD=1
+}
+
+# The emergency-stop switch of the loop: while this file exists, no pass
+# launches, resumes or stops anything. Next to the lock, in the common git
+# directory, so every worktree of the repository sees the same switch.
+pause_file() {
+    local common
+    common=$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir 9>&-) || return 1
+    echo "$common/deliver.paused"
+}
+
+# The time the pause was put, from the first line of the pause file; empty when
+# that line is no time (a pause put by hand with touch).
+pause_since() {
+    local file="$1" first
+    first=$(head -n 1 "$file" 2> /dev/null || true)
+    [[ "$first" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] && echo "$first"
+    return 0
+}
+
+# The issues an emergency stop could not hand back to a human yet, kept in the
+# pause file after its time line: "cut <N> <due>" (its session was stopped)
+# or "lone <N> <due>" (a delivery seen without session); due: 1 when the
+# comment is owed whatever the column (its session was working, or the column
+# was changed but the comment refused). Prints one line per issue,
+# "<N> <cut|lone> <due>", nothing without a file.
+pause_pending() {
+    local file="$1"
+    [ -e "$file" ] || return 0
+    awk '($1 == "cut" || $1 == "lone") && $2 ~ /^[0-9]+$/ {
+        n = $2 + 0
+        if (!(n in kind) || $1 == "cut") kind[n] = $1
+        if ($3 == 1) busy[n] = 1
+    }
+    END { for (n in kind) print n, kind[n], (n in busy) ? 1 : 0 }' "$file" 2> /dev/null | sort -n || true
+}
+
+# Prints one line saying the loop is paused, and since when, or fails when it
+# is not.
+pause_notice() {
+    local file since pending
+    file=$(pause_file) || return 1
+    [ -e "$file" ] || return 1
+    since=$(pause_since "$file")
+    pending=$(pause_pending "$file" | awk '{ print "#" $1 }' | tr '\n' ' ')
+    if [ -n "$pending" ]; then
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Des issues coupées par l'arrêt d'urgence attendent d'être rendues à l'humain (${pending% }) : relance deliver-stop, qui les rend, avant de reprendre par /deliver:auto resume."
+    else
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $file."
+    fi
 }
 
 delivery_worktrees() {
@@ -321,6 +384,27 @@ sessions_json() {
         matched+=("$(jq -c --arg cwd "$(realpath -m "$cwd")" '.cwd = $cwd' <<< "$session")")
     done <<< "$output"
     printf '%s\n' ${matched[@]+"${matched[@]}"} | jq -c -s .
+}
+
+# The issue a session delivers: the number of the worktree `deliver-<N>` its
+# directory is in ($2 is the path of these worktrees up to `deliver-`), else the
+# one of its name `deliver #N`; nothing for a session that delivers nothing.
+issue_of_session() {
+    local cwd name number="" prefix="$2"
+    cwd=$(jq -r .cwd <<< "$1")
+    name=$(jq -r .name <<< "$1")
+    case "$cwd" in
+        "$prefix"*)
+            number=${cwd#"$prefix"}
+            number=${number%%/*}
+            ;;
+    esac
+    if [ -z "$number" ]; then
+        case "$name" in
+            "deliver #"*) number=${name#deliver #} ;;
+        esac
+    fi
+    echo "$number"
 }
 
 session_for() {

@@ -9,6 +9,17 @@ if [ "${1:-}" = "--dry-run" ]; then
     dry_run=1
 fi
 
+# The emergency stop wins over everything, even an invalid configuration.
+exit_if_paused() {
+    local notice prefix=""
+    [ "$dry_run" -eq 1 ] && prefix="[essai] "
+    if notice=$(pause_notice); then
+        echo "$prefix$notice"
+        exit 0
+    fi
+}
+
+exit_if_paused
 load_config || exit 1
 max=${AUTO_DELIVER_MAX:-$(config_get .loop.maxParallel)}
 stall_minutes=${AUTO_DELIVER_STALL_MINUTES:-$(config_get .loop.stallMinutes)}
@@ -22,6 +33,8 @@ take_lock
 report() {
     echo "$prefix$1"
 }
+
+exit_if_paused
 
 act() {
     [ "$dry_run" -eq 1 ] && return 0
@@ -47,7 +60,7 @@ fi
 worktrees_prefix="$root/.claude/worktrees/deliver-"
 
 status_of() {
-    jq -r --argjson number "$1" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
+    jq -r --argjson number "$((10#$1))" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
 }
 
 change_status() {
@@ -141,28 +154,10 @@ waiting_for_resume() {
     [ "$(jq -r .status <<< "$current")" != "busy" ]
 }
 
-issue_of_session() {
-    local cwd name number
-    cwd=$(jq -r .cwd <<< "$1")
-    name=$(jq -r .name <<< "$1")
-    case "$cwd" in
-        "$worktrees_prefix"*)
-            number=${cwd#"$worktrees_prefix"}
-            number=${number%%/*}
-            ;;
-    esac
-    if [ -z "${number:-}" ]; then
-        case "$name" in
-            "deliver #"*) number=${name#deliver #} ;;
-        esac
-    fi
-    echo "${number:-}"
-}
-
 kept='[]'
 while read -r current; do
     [ -n "$current" ] || continue
-    number=$(issue_of_session "$current")
+    number=$(issue_of_session "$current" "$worktrees_prefix")
     if [ "$(jq -r .kind <<< "$current")" = "background" ] && [ "$(jq -r .state <<< "$current")" = "done" ] && [ -n "$number" ]; then
         case "$number" in
             *[!0-9]*) finished=1 ;;
