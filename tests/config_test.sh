@@ -23,7 +23,7 @@ test_valid_config_passes() {
 }
 
 test_full_config_passes() {
-    config_set '.board.statusField = "Étape" | .loop = {interval: "1h", maxParallel: 3, stallMinutes: 30} | .commands += {worktreeSetup: "make setup", resume: "make start", stop: "make stop", e2e: "make e2e", testUrls: "echo url", reviewUrl: "echo url", custom: "echo"} | .conventions = ["AGENTS.md", "docs/"] | .taskWorktreeLinks = ["node_modules"] | .branchPrefixes = ["feat", "fix"] | .language = "fr"'
+    config_set '.board.statusField = "Étape" | .loop = {interval: "1h", maxParallel: 3, stallMinutes: 30} | .memory = {tidyDays: 14} | .commands += {worktreeSetup: "make setup", resume: "make start", stop: "make stop", e2e: "make e2e", testUrls: "echo url", reviewUrl: "echo url", custom: "echo"} | .conventions = ["AGENTS.md", "docs/"] | .taskWorktreeLinks = ["node_modules"] | .branchPrefixes = ["feat", "fix"] | .language = "fr"'
     "$CONFIG_BIN" check > /dev/null 2>&1
     assert_eq "0" "$?" "code de sortie"
 }
@@ -46,6 +46,17 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.loop.maxParallel = 0' "loop.maxParallel"
     assert_invalid '.loop.stallMinutes = -1' "loop.stallMinutes"
     assert_invalid '.loop.stallMinutes = "45"' "loop.stallMinutes"
+    assert_invalid '.memory = 7' "memory : objet attendu"
+    assert_invalid '.memory.tidyDays = 0' "memory.tidyDays"
+    assert_invalid '.memory.tidyDays = "7"' "memory.tidyDays"
+    assert_invalid '.memory.tidyDays = 3651' "memory.tidyDays : entier de 1 à 3650 attendu"
+    assert_invalid '.memory.tidyDays = false' "memory.tidyDays : entier de 1 à 3650 attendu"
+    printf '%s\n' "$(jq -c 'del(.memory)' "$CONFIG" | sed 's/^{/{"memory":{"tidyDays":1e-400},/')" > "$CONFIG"
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "1" "$?" "1e-400 refusé"
+    assert_invalid '.memory = false' "memory : objet attendu"
+    assert_invalid '.memory.tidyDays = 1e18' "memory.tidyDays"
+    assert_invalid '.memory.tidyDays = 100000000000000000000' "memory.tidyDays"
     assert_invalid 'del(.commands.verify)' "commands.verify"
     assert_invalid '.commands.verify = ""' "commands.verify"
     assert_invalid 'del(.commands)' "commands.verify"
@@ -95,11 +106,34 @@ test_unreadable_json_points_to_setup() {
     done
 }
 
+test_integers_are_read_as_plain_integers() {
+    local output
+    printf '%s\n' "$(jq -c 'del(.board.number, .loop, .memory)' "$CONFIG" | sed 's/^{/{"loop":{"maxParallel":2.0,"stallMinutes":45e0},"memory":{"tidyDays":1e1},/; s/"board":{/"board":{"number":7.0,/')" > "$CONFIG"
+    "$CONFIG_BIN" check > /dev/null
+    assert_eq "0" "$?" "écritures acceptées"
+    assert_eq "7" "$("$CONFIG_BIN" get .board.number)" "board.number"
+    assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "maxParallel"
+    assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
+    assert_eq "10" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
+    printf '%s\n' '{"loop": {"maxParallel": 3.0}}' > "$SANDBOX/main/.claude/deliver.local.json"
+    assert_eq "3" "$("$CONFIG_BIN" get .loop.maxParallel)" "réglage local"
+    output=$("$CONFIG_BIN" show)
+    assert_contains "$output" "memory.tidyDays = 10 (dépôt)" "affichage"
+    assert_contains "$output" "loop.maxParallel = 3 (local)" "affichage local"
+}
+
+test_large_plain_integers_are_kept_as_written() {
+    printf '%s\n' "$(jq -c 'del(.board.number)' "$CONFIG" | sed 's/"board":{/"board":{"number":9007199254740993,/; s/^{/{"loop":{"maxParallel":10000000000000000},/')" > "$CONFIG"
+    assert_eq "9007199254740993" "$("$CONFIG_BIN" get .board.number)" "board.number exact"
+    assert_eq "10000000000000000" "$("$CONFIG_BIN" get .loop.maxParallel)" "pas de notation exponentielle"
+}
+
 test_defaults_fill_missing_keys() {
     assert_eq "Status" "$("$CONFIG_BIN" get .board.statusField)" "statusField"
     assert_eq "5m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
     assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "maxParallel"
     assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
+    assert_eq "7" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
     assert_eq "fr" "$("$CONFIG_BIN" get .language)" "language"
     assert_eq "[]" "$("$CONFIG_BIN" get '.conventions | tojson')" "conventions"
     assert_eq "[]" "$("$CONFIG_BIN" get '.taskWorktreeLinks | tojson')" "taskWorktreeLinks"
@@ -271,6 +305,7 @@ test_show_lists_files_and_effective_values_with_their_origin() {
     assert_contains "$output" 'loop.interval = "10m" (dépôt)' "loop du dépôt"
     assert_contains "$output" 'loop.maxParallel = 5 (local)' "surcharge locale"
     assert_contains "$output" 'loop.stallMinutes = 45 (défaut)' "défaut de loop"
+    assert_contains "$output" 'memory.tidyDays = 7 (défaut)' "défaut de memory"
     assert_contains "$output" 'conventions = ["AGENTS.md","docs/"] (dépôt)' "tableau"
     assert_contains "$output" 'commands.verify = "true" (dépôt)' "commande"
 }

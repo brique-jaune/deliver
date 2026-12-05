@@ -185,6 +185,56 @@ sessions=$kept
 active=$(jq -r --arg prefix "$worktrees_prefix" \
     '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | startswith("deliver #")) then (.name | ltrimstr("deliver #")) else empty end] | unique | length' <<< "$sessions")
 
+# The memory tidy: one background session named "deliver memory", in the main
+# repository, launched every memory.tidyDays days when the memory has notes. It
+# takes a place under the ceiling while it runs, and is weighed before the
+# issues to launch, so a steady queue cannot hold it back for ever. It is stopped
+# once finished or stalled. An interactive session of that name is not the tidy.
+memory_name="deliver memory"
+memory_current=$(jq -c --arg name "$memory_name" 'first(.[] | select(.name == $name and .kind == "background")) // empty' <<< "$sessions")
+if [ -n "$memory_current" ]; then
+    memory_id=$(jq -r '.id // ""' <<< "$memory_current")
+    if [ "$(jq -r .state <<< "$memory_current")" = "done" ]; then
+        if stop_session "$memory_id"; then
+            line="mémoire : tri fini, session $memory_id arrêtée"
+            proposals=$("$DELIVER_BIN/deliver-memory" proposals --count 9>&-) || proposals=0
+            if [ "$proposals" -eq 1 ]; then
+                line="$line ; 1 proposition pour les conventions, à voir avec /deliver:memory"
+            elif [ "$proposals" -gt 1 ]; then
+                line="$line ; $proposals propositions pour les conventions, à voir avec /deliver:memory"
+            fi
+            report "$line"
+        else
+            active=$((active + 1))
+        fi
+    elif stalled "$memory_current"; then
+        if stop_session "$memory_id"; then
+            report "mémoire : tri bloqué depuis $stall_minutes min, session $memory_id arrêtée"
+        else
+            active=$((active + 1))
+        fi
+    else
+        report "mémoire : tri en cours$(session_suffix "$memory_id")"
+        active=$((active + 1))
+    fi
+else
+    due_status=0
+    due_error=$("$DELIVER_BIN/deliver-memory" due 2>&1 > /dev/null 9>&-) || due_status=$?
+    if [ "$due_status" -eq 0 ]; then
+        if [ "$active" -ge "$max" ]; then
+            report "mémoire : tri en attente (plafond)"
+        elif prepare_session && output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg ${session_options[@]+"${session_options[@]}"} -n "$memory_name" --permission-mode auto --remote-control "$memory_name" "/deliver:memory --auto"); then
+            act "$DELIVER_BIN/deliver-memory" tidied
+            report "mémoire : tri lancé$(session_suffix "$(session_id_of "$output")")"
+            active=$((active + 1))
+        else
+            report "mémoire : lancement du tri en échec"
+        fi
+    elif [ "$due_status" -ne 1 ]; then
+        report "mémoire : échéance du tri illisible ($(printf '%s\n' "$due_error" | sed '/^[[:space:]]*$/d' | head -n 1))"
+    fi
+fi
+
 watched=$(jq -c --arg ready "$STATUS_READY" --arg progress "$STATUS_IN_PROGRESS" --arg human "$STATUS_NEEDS_HUMAN" \
     '[.[] | select(.status == $ready or .status == $progress or .status == $human) | .number] | unique' <<< "$issues")
 
