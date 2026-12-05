@@ -13,7 +13,7 @@ Taille M. Exécuté par `/deliver:manual --auto #18`, sans validation humaine : 
 Trois verrous, chacun nécessaire :
 
 1. **Identité restreinte** (côté GitHub) : les sessions agissent avec le jeton d'un compte machine, collaborateur du dépôt avec le rôle `Write` (jamais `Maintain` ni `Admin`) et membre du board. Il ne peut pas changer les réglages du dépôt.
-2. **Règles du dépôt** (côté GitHub) : un ruleset sur la branche par défaut (PR obligatoire, une approbation, approbation de la dernière poussée, poussée forcée et suppression interdites) et un ruleset sur toutes les branches (suppression interdite), contournables seulement par le rôle administrateur, que le compte machine n'a pas. Le compte machine ne peut pas approuver sa propre PR : il ne peut pas fusionner.
+2. **Règles du dépôt** (côté GitHub) : un ruleset sur la branche par défaut (mise à jour, poussée forcée et suppression réservées) et un ruleset sur toutes les branches (suppression réservée), contournables seulement par le rôle administrateur, que le compte machine n'a pas. Fusionner une PR met à jour la branche par défaut : le compte machine ne peut pas fusionner, même une PR approuvée.
 3. **Isolation sur la machine** : un utilisateur système dédié à la boucle, sans les identifiants de l'humain (isolation complète), ou, sous l'utilisateur de l'humain, le bac à sable de Claude Code pour les sessions de livraison, qui leur refuse la lecture de ses identifiants (`~/.config/gh`, `~/.ssh`, `~/.git-credentials`), sans échappatoire (`allowUnsandboxedCommands: false`), avec des refus `Edit` sur les fichiers d'où du code tournerait hors du bac à sable (défense en profondeur : les outils d'écriture de fichiers ne sont pas dans le bac à sable).
 
 Dans le plugin :

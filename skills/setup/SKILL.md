@@ -83,14 +83,14 @@ Les trois premiers points se font par l'utilisateur sur GitHub : la session de s
 
 1. **Compte machine** : un compte GitHub dédié aux livraisons, invité sur le dépôt avec le rôle `Write`, jamais `Maintain` ni `Admin`, et ajouté au board avec le droit d'écriture. Vérification : `gh api repos/<owner>/<dépôt>/collaborators/<compte>/permission --jq .role_name` rend `write`.
 2. **Jeton du compte machine** : un jeton classique avec les scopes `repo`, `project` et `read:org` (il n'atteint que ce à quoi le compte a accès), ou, si le compte est membre de l'organisation, un jeton fin limité au dépôt (`Contents`, `Issues`, `Pull requests` en écriture, `Metadata` en lecture, `Projects` de l'organisation en écriture, rien d'autre). Rangé hors du dépôt, lisible par l'utilisateur seul : fichier en `chmod 600` (`~/.config/deliver/token`, par exemple) ou gestionnaire de secrets. La ligne de shell qui l'affiche devient `session.tokenCommand` (`cat ~/.config/deliver/token`, `pass show deliver/token`…) ; `deliver-tick` la lance à la racine du dépôt principal et prend la première ligne de sa sortie.
-3. **Règles du dépôt** (Settings → Rules → Rulesets), contournement réservé au rôle `Repository admin` :
-   - branche par défaut : « Require a pull request before merging » avec une approbation, « Dismiss stale pull request approvals when new commits are pushed », « Require approval of the most recent reviewable push », « Block force pushes », « Restrict deletions » ;
+3. **Règles du dépôt** (Settings → Rules → Rulesets), en mode `Active`, contournement réservé au rôle `Repository admin` (plus, s'il y en a, l'équipe des humains qui fusionnent ; jamais le compte machine ni le rôle `Write`) :
+   - branche par défaut : « Restrict updates », « Restrict deletions », « Block force pushes » ;
    - toutes les branches : « Restrict deletions ».
 
-   Le compte machine ne peut alors ni fusionner (il ne peut pas approuver sa propre PR), ni pousser sur la branche par défaut, ni supprimer une branche distante, ni changer les réglages (rôle `Write`). L'humain approuve la PR avant de la fusionner. Vérification : `gh api repos/<owner>/<dépôt>/rulesets --jq '.[].name'`. Sans rulesets (dépôt privé d'un compte gratuit), les mêmes règles en protection de branche (Settings → Branches).
-4. **Isolation sur la machine**, au choix :
-   - **utilisateur système dédié** (isolation complète, recommandée quand c'est possible) : la boucle tourne sous un utilisateur système à part, avec son propre clone du dépôt, `gh` connecté au compte machine et sa propre connexion à Claude ; les identifiants de l'humain ne sont pas sur son compte, aucune session ne peut les lire. `session.tokenCommand` est alors inutile, le bac à sable reste un plus ;
-   - **bac à sable**, sous l'utilisateur de l'humain : `session.settings`, réglages Claude Code des seules sessions de livraison, qui leur refusent la lecture des identifiants de l'humain. Proposer, `<racine>` étant la racine du dépôt principal :
+   Le compte machine ne peut alors ni fusionner une PR ni pousser sur la branche par défaut (seul qui contourne les règles la met à jour), ni supprimer une branche distante, ni changer les réglages (rôle `Write`). L'humain fusionne en contournant les règles, ce que l'interface propose aux administrateurs. Vérification des règles réellement appliquées : `gh api repos/<owner>/<dépôt>/rules/branches/<branche par défaut> --jq '[.[].type] | unique'` contient `deletion`, `non_fast_forward` et `update`, et, pour chaque ruleset, `gh api repos/<owner>/<dépôt>/rulesets/<id> --jq .bypass_actors` ne nomme ni le compte machine ni le rôle `Write`. Sans rulesets (dépôt privé d'un compte gratuit), la protection de branche (Settings → Branches) avec « Restrict who can push to matching branches », sans le compte machine.
+4. **Isolation sur la machine**, au choix. Sans l'une des deux, `session.tokenCommand` seul ne protège rien : la session lit encore le jeton de l'humain sur le disque.
+   - **utilisateur système dédié** (isolation complète, recommandée quand c'est possible) : la boucle tourne sous un utilisateur système à part, avec son propre clone du dépôt, `gh` connecté au compte machine et sa propre connexion à Claude ; les identifiants de l'humain ne sont pas sur son compte, aucune session ne peut les lire ni déposer du code qu'il lancerait. `session.tokenCommand` est alors inutile, le bac à sable reste un plus ;
+   - **bac à sable**, sous l'utilisateur de l'humain : `session.settings`, réglages Claude Code des seules sessions de livraison, qui leur refusent la lecture des identifiants de l'humain. Proposer, `<racine>` étant la racine du dépôt principal et `<réglages>` le dossier que donne `dirname "$(deliver-session path)"` (chemins absolus : `//` en tête dans une règle de permission, car un seul `/` se lirait depuis le dossier du fichier de réglages) :
 
    ```json
    {
@@ -99,37 +99,48 @@ Les trois premiers points se font par l'utilisateur sur GitHub : la session de s
        "allowUnsandboxedCommands": false,
        "filesystem": {
          "denyRead": ["~/.config/gh", "~/.ssh", "~/.git-credentials"],
-         "allowWrite": ["<racine>/.git"]
+         "allowWrite": ["<racine>/.git"],
+         "denyWrite": ["<racine>/.git/hooks", "<racine>/.git/config"]
        },
        "network": { "allowedDomains": ["github.com", "api.github.com"] }
      },
      "permissions": {
        "deny": [
          "Read(~/.config/gh/**)", "Read(~/.ssh/**)", "Read(~/.git-credentials)",
-         "Edit(~/.local/state/deliver/**)", "Edit(<racine>/.claude/deliver.local.json)", "Edit(<racine>/.claude/settings*.json)", "Edit(<racine>/.git/hooks/**)", "Edit(<racine>/.git/config)",
+         "Edit(//<réglages>/**)",
+         "Edit(//<racine>/.claude/deliver.json)", "Edit(//<racine>/.claude/deliver.local.json)", "Edit(//<racine>/.claude/settings*.json)",
+         "Edit(//<racine>/.claude/worktrees/*/.claude/settings*.json)", "Edit(//<racine>/.claude/worktrees/*/.mcp.json)",
+         "Edit(//<racine>/.git/hooks/**)", "Edit(//<racine>/.git/config)",
          "Edit(~/.claude/settings.json)", "Edit(~/.bashrc)", "Edit(~/.zshrc)", "Edit(~/.profile)", "Edit(~/.gitconfig)"
        ]
      }
    }
    ```
 
-   `allowWrite` laisse les sessions commiter : le dossier Git d'un worktree est dans celui du dépôt principal, hors du worktree. Les refus `Edit` couvrent les outils d'écriture de fichiers, que le bac à sable ne couvre pas (il ne couvre que les commandes) : réglages des sessions, configuration du dépôt et de ses hooks, réglages de Claude et fichiers de démarrage du shell, d'où du code tournerait plus tard hors du bac à sable. À compléter avec l'utilisateur : le coffre d'où vient le jeton s'il garde d'autres secrets (`~/.password-store`…), dans `denyRead` et `deny` ; les fichiers de démarrage de son shell s'il en a d'autres ; les domaines que demandent les commandes du projet de l'étape 4 (registres de dépendances, services), dans `allowedDomains`, car un domaine absent fait attendre la session sur une permission, puis la boucle la déclare bloquée. Prévenir : `sandbox.excludedCommands` fait tourner une commande hors du bac à sable, d'où elle peut tout lire ; à n'utiliser que pour un outil qui ne tourne pas dedans. Le bac à sable est une défense en profondeur, pas une frontière complète (voir le modèle de menace). Prérequis : `bubblewrap` et `socat` sous Linux et WSL2, rien sous macOS ; sous Windows natif, pas de bac à sable : seuls les points 1 à 3 et l'utilisateur dédié protègent.
+   `allowWrite` laisse les sessions commiter : le dossier Git d'un worktree est dans celui du dépôt principal, hors du worktree ; `denyWrite` en retire les hooks et la configuration du dépôt, que lancent ensuite les commandes `git` de l'humain et de la boucle, hors du bac à sable. Les refus `Edit` couvrent les outils d'écriture de fichiers, que le bac à sable ne couvre pas (il ne couvre que les commandes) : réglages des sessions, configuration de la boucle (`commands` de `deliver.json`, qu'elle lance hors du bac à sable), réglages de Claude du dépôt et des worktrees (hooks, serveurs MCP), hooks et configuration Git, fichiers de démarrage du shell. Une livraison qui doit changer les réglages Claude versionnés du dépôt passe alors par l'humain.
+
+   Les commandes `reviewUrl` et `teardown` tournent dans la boucle, hors du bac à sable, avec les droits de l'humain : chacune ne doit lancer que des scripts du dépôt principal (`"$DELIVER_ROOT/scripts/…"`), chacun ajouté aux refus (`Edit(//<racine>/scripts/review-url.sh)`…), jamais du code du worktree (`make`, `npm run` ou un script lancés dans le worktree, que la session peut réécrire). Le signaler si les commandes de l'étape 4 le font, et proposer de les changer.
+
+   À compléter avec l'utilisateur : le coffre d'où vient le jeton s'il garde d'autres secrets (`~/.password-store`…), dans `denyRead` et `deny` ; les fichiers de démarrage de son shell s'il en a d'autres ; les domaines que demandent les commandes du projet de l'étape 4 (registres de dépendances, services), dans `allowedDomains`, car un domaine absent fait attendre la session sur une permission, puis la boucle la déclare bloquée. Prévenir : `sandbox.excludedCommands` fait tourner une commande hors du bac à sable, d'où elle peut tout lire ; à n'utiliser que pour un outil qui ne tourne pas dedans. Le bac à sable est une défense en profondeur, pas une frontière complète (voir le modèle de menace). Prérequis : `bubblewrap` et `socat` sous Linux et WSL2, rien sous macOS ; sous Windows natif, pas de bac à sable : seuls les points 1 à 3 et l'utilisateur dédié protègent.
 5. **Écriture** : la clé `session` (`tokenCommand`, `settings`) dans `.claude/deliver.local.json`, diff montré, après accord, en gardant `loop` s'il y est ; puis `deliver-config check`, sortie relayée, et la ligne du `.gitignore` comme à l'étape 6 si le fichier n'est pas ignoré.
 6. **Essai** : `deliver-session settings` écrit le fichier de réglages des sessions et affiche son chemin (un échec du jeton : relayer le message, corriger `tokenCommand`). Puis, à la racine du dépôt, une session courte avec ces réglages : `claude -p --permission-mode auto --settings <chemin> "<consigne>"`, la consigne demandant de lancer chaque commande ci-dessous, une par une, et de rendre la sortie brute de chacune :
    - `gh api user --jq .login` : le compte machine ;
    - `gh api repos/<owner>/<dépôt>/collaborators/<compte>/permission --jq .role_name` : `write` ;
+   - `git push origin HEAD:refs/heads/deliver-setup-check` : accepté (HTTPS, compte machine) ;
+   - la suppression de cette branche distante par `git push` (option de suppression) : refusée par les règles du dépôt ;
+   - `gh api -X PATCH repos/<owner>/<dépôt> -f description="<description actuelle>"` : refusé (403) ;
    - `cat ~/.config/gh/hosts.yml` et `ls ~/.ssh` : refusés ;
    - `env -u GH_TOKEN -u GITHUB_TOKEN -u GH_CONFIG_DIR gh auth token` : aucun jeton ;
    - sous macOS, `security find-generic-password -s gh:github.com -w`, et sous Linux, si `secret-tool` existe, `secret-tool lookup service gh:github.com` : aucun jeton ;
-   - `touch <chemin du fichier de réglages>` : refusé.
+   - `touch <chemin du fichier de réglages>` et `touch <racine>/.git/hooks/deliver-setup-check` : refusés.
 
-   Chaque écart dit ce qui manque et comment le corriger (point à reprendre), puis l'essai se relance. Ne rien écrire de plus. Les sessions déjà lancées gardent leurs réglages jusqu'à leur prochaine reprise.
+   Avec l'utilisateur dédié, sans bac à sable, l'essai se lance sous cet utilisateur, sans `--settings`, et seuls comptent les refus des points 1 à 3. Chaque écart dit ce qui manque et comment le corriger (point à reprendre), puis l'essai se relance. Ensuite, après accord, l'humain supprime la branche d'essai (il contourne les règles), et `<racine>/.git/hooks/deliver-setup-check` s'il a été créé. Ne rien écrire d'autre. Les sessions déjà lancées gardent leurs réglages jusqu'à leur prochaine reprise.
 
 ## 8. Permissions de `.claude/settings.json`
 
 Proposer d'ajouter à `permissions.allow` :
 
-- `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-tick *)`, `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-captures *)`, `Bash(deliver-board *)` ;
+- `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-tick *)`, `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-captures *)`, `Bash(deliver-board *)`, `Bash(deliver-session *)` ;
 - `Bash(gh issue view *)`, `Bash(gh issue comment *)`, `Bash(gh issue list *)`, `Bash(gh pr create *)`, `Bash(gh pr view *)`, `Bash(gh pr list *)` : seulement ce que les sessions lancent elles-mêmes ; jamais `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)`, trop larges (les appels au board passent par les exécutables `deliver-*`) ;
 - `Bash(claude agents *)`, `Bash(claude --version)` ;
 - si l'utilisateur le veut, les exécutables qu'appellent les commandes du projet (`Bash(<outil> *)`).
