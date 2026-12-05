@@ -27,13 +27,11 @@ case "${1:-}" in
         done <<< "$(inbox_keys | sort)"
         # Taken by a pass that stopped (machine paused meanwhile, for instance):
         # back in the inbox at the next pass.
-        if [ -d "$dir/processing" ]; then
-            while IFS= read -r key; do
-                [ -n "$key" ] || continue
-                read -r name number <<< "$(inbox_parse "$key")" || continue
-                printf '%s#%s\t%s (en cours de traitement)\n' "$name" "$number" "$(tail -n 1 "$dir/processing/$key")"
-            done <<< "$(find "$dir/processing" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
-        fi
+        while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            read -r name number <<< "$(inbox_parse "$key")"
+            printf '%s#%s\t%s (en cours de traitement)\n' "$name" "$number" "$(tail -n 1 "$dir/processing/$key")"
+        done <<< "$(inbox_keys "$dir/processing" | sort)"
         ;;
     *)
         usage

@@ -102,10 +102,20 @@ test_list_says_which_repositories_are_followed() {
     assert_contains "$output" "acme/broken	$SANDBOX/broken	ignoré : configuration invalide (board.owner" "configuration invalide"
     assert_contains "$output" "acme/gone	$SANDBOX/gone	ignoré : dépôt absent" "dépôt absent"
     assert_contains "$output" "acme/nogit	$SANDBOX/nogit	ignoré : pas un dépôt Git" "hors Git"
+    mkdir -p "$SANDBOX/main/sub/.claude"
+    cp "$CONFIG" "$SANDBOX/main/sub/.claude/deliver.json"
+    printf '%s\t%s\n' "$SANDBOX/main/sub" "acme/sub" >> "$XDG_CONFIG_HOME/deliver/repos"
+    assert_contains "$("$REPOS" list)" "acme/sub	$SANDBOX/main/sub	ignoré : pas un dépôt Git" "dossier d'un autre dépôt"
 }
 
 test_list_without_registry() {
     assert_contains "$("$REPOS" list)" "aucun dépôt inscrit" "compte rendu"
+}
+
+test_dot_names_are_skipped() {
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\t%s\n%s\t%s\n' "$SANDBOX/main" "acme/.." "$SANDBOX/main" "acme/." > "$XDG_CONFIG_HOME/deliver/repos"
+    assert_eq "aucun dépôt inscrit ($XDG_CONFIG_HOME/deliver/repos)" "$("$REPOS" list)" "lignes ignorées"
 }
 
 test_malformed_lines_are_skipped() {

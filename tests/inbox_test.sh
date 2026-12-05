@@ -48,8 +48,12 @@ test_list_shows_items_being_processed() {
     "$INBOX" add acme/widgets 68 webhook
     mkdir -p "$(inbox)/processing"
     mv "$(inbox)/acme__widgets__68" "$(inbox)/processing/"
+    echo junk > "$(inbox)/processing/notes.txt"
+    echo junk > "$(inbox)/processing/.hidden"
+    echo junk > "$(inbox)/processing/acme__widgets__99999999999999999999"
     assert_contains "$("$INBOX" list)" "acme/widgets#68	" "issue prise"
     assert_contains "$("$INBOX" list)" "webhook (en cours de traitement)" "état"
+    assert_eq "1" "$("$INBOX" list | wc -l)" "fichiers étrangers ignorés"
 }
 
 test_collect_skips_a_path_that_is_no_repository() {

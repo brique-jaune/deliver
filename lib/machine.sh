@@ -52,9 +52,12 @@ valid_repo_name() {
     [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ ]] && [[ "${1#*/}" != . ]] && [[ "${1#*/}" != .. ]]
 }
 
-# Whether $1 is a Git repository (its main repository or a worktree of it).
+# Whether $1 is the top of a Git repository (its main repository or a worktree
+# of it), not merely a directory inside another one (a versioned home, say).
 is_git_repo() {
-    git -C "$1" rev-parse --git-common-dir > /dev/null 2>&1
+    local top
+    top=$(git -C "$1" rev-parse --show-toplevel 2> /dev/null) && [ -n "$top" ] || return 1
+    [ "$(cd "$top" 2> /dev/null && pwd -P)" = "$(cd "$1" 2> /dev/null && pwd -P)" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -65,7 +68,7 @@ registry_lines() {
     local file
     file=$(registry_file)
     [ -f "$file" ] || return 0
-    awk -F '\t' 'NF == 2 && $1 ~ /^\// && $2 ~ /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/' "$file"
+    awk -F '\t' 'NF == 2 && $1 ~ /^\// && $2 ~ /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/ && $2 !~ /\/\.\.?$/' "$file"
 }
 
 registry_name_of() {
@@ -181,8 +184,9 @@ repo_config_json() {
 
 # The repositories this machine follows: registered, and whose main repository
 # has a valid .claude/deliver.json. Prints one JSON object per line ({path,
-# name, config}); a missing path or an invalid file is reported on stderr, one
-# line per repository; a repository without file is silently left out.
+# name, config}); a missing path, a path that is no Git repository or an
+# invalid file is reported on stderr, one line per repository; a repository
+# without file is silently left out.
 tracked_repos() {
     local path name config errors file
     file=$(mktemp) || return 1
@@ -265,7 +269,7 @@ inbox_key() {
 # Prints "<owner>/<repo> <N>" for an inbox file name, or fails.
 inbox_parse() {
     local key="$1" owner rest repo number
-    [[ "$key" =~ ^[a-z0-9][a-z0-9-]*__.+__[0-9]+$ ]] || return 1
+    [[ "$key" =~ ^[a-z0-9][a-z0-9-]*__.+__[0-9]{1,9}$ ]] || return 1
     owner=${key%%__*}
     rest=${key#*__}
     number=${rest##*__}
@@ -276,7 +280,7 @@ inbox_parse() {
 inbox_add() {
     local name="$1" number="$2" source="$3" column="${4:-}" dir line
     valid_repo_name "$name" || { echo "dépôt invalide : $name (<owner>/<repo> attendu)" >&2; return 1; }
-    [[ "$number" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$number))" -gt 0 ] || { echo "numéro d'issue invalide : $number" >&2; return 1; }
+    [[ "$number" =~ ^[0-9]{1,9}$ ]] && [ "$((10#$number))" -gt 0 ] || { echo "numéro d'issue invalide : $number (entier positif de 1 à 9 chiffres)" >&2; return 1; }
     [[ "$source" =~ ^[A-Za-z0-9._:-]+$ ]] || { echo "source invalide : $source (lettres, chiffres, . _ : -)" >&2; return 1; }
     case "$column" in
         *$'\n'*) echo "colonne invalide : saut de ligne" >&2; return 1 ;;
@@ -287,10 +291,11 @@ inbox_add() {
     printf '%s\n' "$line" >> "$dir/$(inbox_key "$name" "$number")"
 }
 
-# The inbox files waiting, one name per line, in no particular order.
+# The inbox files waiting (or those of the directory $1, such as processing/),
+# one name per line, in no particular order.
 inbox_keys() {
     local dir file
-    dir=$(inbox_dir)
+    dir=${1:-$(inbox_dir)}
     [ -d "$dir" ] || return 0
     for file in "$dir"/*; do
         [ -f "$file" ] || continue

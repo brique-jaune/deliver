@@ -111,7 +111,7 @@ while IFS=$'\t' read -r path name; do
         report "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier"
         continue
     fi
-    if ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || [ -z "$common" ]; then
+    if ! is_git_repo "$path" || ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || [ -z "$common" ]; then
         report "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $name pour l'oublier"
         continue
     fi
