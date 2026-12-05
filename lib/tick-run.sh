@@ -24,12 +24,20 @@ fail() {
 log=${DELIVER_TICK_LOG:-}
 if [ -n "$log" ] && [ "${1:-}" != "--check" ]; then
     mkdir -p "$(dirname "$log")" || fail "dossier du fichier de comptes rendus impossible à créer : $log"
-    # Past 1 MiB, only the most recent half of the reports is kept. The file is
-    # rewritten in place: a pass still running keeps appending to it.
-    if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
-        tail -c 524288 "$log" | tail -n +2 > "$log.tmp" && cat "$log.tmp" > "$log"
-        rm -f "$log.tmp"
+    # Past 1 MiB, only the most recent half of the reports is kept. Every
+    # launcher holds a shared lock on the log while its pass writes, and the
+    # trim takes it alone: two cron starts may overlap, and a line written
+    # between the copy and the rewrite would be lost. A trim that waits too long
+    # is left to a later start.
+    exec 8> "$log.lock"
+    if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ] && flock -x -w 30 8; then
+        if [ "$(stat -c %s "$log")" -gt 1048576 ] && trimmed=$(mktemp "$log.XXXXXX"); then
+            # shellcheck disable=SC2094 # the copy is read whole before the log is rewritten
+            tail -c 524288 "$log" | tail -n +2 > "$trimmed" && cat "$trimmed" > "$log"
+            rm -f "$trimmed"
+        fi
     fi
+    flock -s 8
     exec >> "$log" 2>&1
     echo "== $(date '+%Y-%m-%d %H:%M:%S')"
 fi
@@ -62,4 +70,10 @@ if [ "${1:-}" = "--check" ]; then
     exit "$status"
 fi
 
+# With a log, the launcher stays until the end of the pass, holding its shared
+# lock, which the sessions launched by the pass do not inherit.
+if [ -n "$log" ]; then
+    "$tick" 8>&-
+    exit
+fi
 exec "$tick"

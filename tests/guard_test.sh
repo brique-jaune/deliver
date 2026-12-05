@@ -115,10 +115,15 @@ test_unregistering_a_repository_is_left_to_the_human() {
 test_system_timer_is_left_to_the_human() {
     local worktree command
     worktree=$(delivery_worktree)
-    for command in "deliver-timer install" "deliver-timer install --cron" "deliver-timer remove" "cd . && deliver-timer 'remove'" "/opt/deliver/bin/deliver-timer install --systemd"; do
-        assert_blocked "$worktree" "$command" "installer ou retirer le timer de la machine revient à l'humain (/deliver:auto, /deliver:auto timer remove)."
+    for command in "deliver-timer install" "deliver-timer install --cron" "deliver-timer remove" "cd . && deliver-timer 'remove'" "/opt/deliver/bin/deliver-timer install --systemd" \
+        "systemctl --user disable --now deliver-tick.timer" "systemctl --user stop deliver-tick.timer" "systemctl --user mask deliver-tick.service" \
+        "rm ~/.config/systemd/user/deliver-tick.timer" "rm -f \"\$HOME/.local/bin/deliver-tick-run\"" "echo > ~/.config/systemd/user/deliver-tick.service" \
+        "crontab -r" "crontab -e" "crontab /tmp/table" "echo x | crontab -" "cd . && crontab -r" "/usr/bin/crontab -r"; do
+        assert_blocked "$worktree" "$command" "installer, arrêter ou retirer le timer de la machine revient à l'humain (/deliver:auto, /deliver:auto timer remove)."
     done
-    for command in "deliver-timer check" "deliver-timer status" "git add bin/deliver-timer" "shellcheck bin/deliver-timer"; do
+    for command in "deliver-timer check" "deliver-timer status" "git add bin/deliver-timer" "shellcheck bin/deliver-timer" \
+        "systemctl --user status deliver-tick.timer" "systemctl --user list-timers deliver-tick.timer" "journalctl --user -u deliver-tick.service" \
+        "crontab -l" "crontab -l | grep deliver" "grep -n crontab README.md" "git add lib/tick-run.sh" "systemctl --user restart docker"; do
         assert_allowed "$worktree" "$command"
     done
 }

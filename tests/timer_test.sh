@@ -11,6 +11,8 @@ timer_home() {
     export HOME="$SANDBOX/home"
     unset CLAUDE_CONFIG_DIR WSL_DISTRO_NAME DELIVER_PLUGIN DELIVER_TICK_LOG
     export AUTO_DELIVER_WSL_INTEROP="$SANDBOX/no-wsl-interop"
+    export AUTO_DELIVER_PROC_VERSION="$SANDBOX/no-proc-version"
+    unset SSH_AUTH_SOCK
     mkdir -p "$HOME/.claude/plugins"
     registry "$(registry_entry user "$PLUGIN_DIR")"
     stub_output loginctl yes
@@ -57,6 +59,7 @@ fake_crontab() {
 #!/usr/bin/env bash
 case "$1" in
     -l)
+        [ -z "${CRONTAB_READ_ERROR:-}" ] || { echo "$CRONTAB_READ_ERROR" >&2; exit 1; }
         [ -f "$CRONTAB_FILE" ] || { echo "no crontab for test" >&2; exit 1; }
         cat "$CRONTAB_FILE"
         ;;
@@ -127,7 +130,7 @@ test_check_warns_on_wsl() {
     unset WSL_DISTRO_NAME
     assert_contains "$output" "WSL" "avertissement WSL"
     assert_contains "$output" "instance" "instance allumée"
-    assert_not_contains "$output" "enable-linger" "linger sans effet sous WSL"
+    assert_contains "$output" "enable-linger" "linger, que l'instance allumée ne remplace pas"
 }
 
 test_check_on_wsl_without_systemd_keeps_loop() {
@@ -151,6 +154,21 @@ test_check_detects_wsl_by_interop_file() {
     touch "$AUTO_DELIVER_WSL_INTEROP"
     output=$("$TIMER" check)
     assert_contains "$output" "WSL" "avertissement WSL"
+    rm "$AUTO_DELIVER_WSL_INTEROP"
+    touch "$AUTO_DELIVER_WSL_INTEROP-late"
+    output=$("$TIMER" check)
+    assert_contains "$output" "WSL" "entrée WSLInterop-late"
+}
+
+test_check_detects_wsl_by_kernel_name() {
+    local output
+    timer_home
+    no_systemd
+    stub_exit pgrep 0
+    echo "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@host)" > "$AUTO_DELIVER_PROC_VERSION"
+    output=$("$TIMER" check)
+    assert_eq "78" "$?" "cron non proposé sous WSL"
+    assert_contains "$output" "systemd=true" "piste"
 }
 
 test_check_warns_without_linger() {
@@ -179,6 +197,9 @@ test_install_systemd_writes_one_timer_for_the_machine() {
     assert_contains "$(cat "$service")" "ExecStart=%h/.local/bin/deliver-tick-run" "lanceur"
     assert_contains "$(cat "$service")" "KillMode=process" "sessions lancées gardées"
     assert_contains "$(cat "$service")" "DELIVER_PLUGIN=deliver@test" "clé du plugin"
+    assert_contains "$(cat "$service")" "XDG_STATE_HOME=$XDG_STATE_HOME" "état de la machine (pause, verrou, inbox)"
+    assert_contains "$(cat "$service")" "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" "registre et réglages de la machine"
+    assert_contains "$(stub_log)" "-E XDG_STATE_HOME=$XDG_STATE_HOME" "vérification dans le même environnement"
     assert_contains "$(cat "$service")" "$TESTS_DIR/stubs" "PATH de gh et claude"
     assert_contains "$(cat "$timer")" "OnActiveSec=5m" "premier passage après démarrage"
     assert_contains "$(cat "$timer")" "OnUnitActiveSec=5m" "intervalle par défaut de la machine"
@@ -219,6 +240,52 @@ test_install_uses_the_machine_interval() {
     config_set '.loop.interval = "9m"'
     "$TIMER" install > /dev/null
     assert_contains "$(cat "$UNITS/deliver-tick.timer")" "OnUnitActiveSec=2m" "intervalle de la machine, pas du dépôt"
+}
+
+test_install_drops_leading_zeros_of_the_interval() {
+    local output
+    timer_home
+    systemd_available
+    machine_config '{"loop":{"interval":"05m"}}'
+    "$TIMER" install > /dev/null
+    assert_contains "$(cat "$UNITS/deliver-tick.timer")" "OnUnitActiveSec=5m" "intervalle"
+    stub_output systemctl.is-active active
+    output=$("$TIMER" status)
+    assert_eq "0" "$?" "même intervalle pour status : $output"
+}
+
+test_install_finds_the_plugin_through_a_link() {
+    timer_home
+    systemd_available
+    ln -s "$PLUGIN_DIR" "$SANDBOX/plugin-link"
+    registry "$(registry_entry user "$SANDBOX/plugin-link")"
+    "$TIMER" install > /dev/null 2>&1
+    assert_eq "0" "$?" "code de sortie"
+    [ -f "$UNITS/deliver-tick.timer" ] || fail "timer absent"
+}
+
+test_install_copies_the_launcher_of_the_user_install() {
+    local user output
+    timer_home
+    systemd_available
+    user=$(fake_plugin user)
+    mkdir -p "$user/lib"
+    { cat "$LAUNCHER_SOURCE"; echo "# version de l'utilisateur"; } > "$user/lib/tick-run.sh"
+    registry "$(registry_entry user "$user")" "$(registry_entry project "$PLUGIN_DIR" "$SANDBOX/main")"
+    "$TIMER" install > /dev/null
+    cmp -s "$user/lib/tick-run.sh" "$LAUNCHER" || fail "lanceur d'une autre version que celle du timer"
+    stub_output systemctl.is-active active
+    output=$("$TIMER" status)
+    assert_eq "0" "$?" "lanceur à jour pour status : $output"
+}
+
+test_install_warns_about_the_ssh_agent() {
+    local output
+    timer_home
+    systemd_available
+    output=$(SSH_AUTH_SOCK="$SANDBOX/agent" "$TIMER" install)
+    assert_contains "$output" "agent SSH" "agent SSH absent du timer"
+    assert_contains "$output" "tokenCommand" "jeton des sessions"
 }
 
 test_install_refuses_an_invalid_machine_config() {
@@ -297,6 +364,74 @@ test_install_needs_the_plugin_installed_for_the_user() {
     [ -e "$UNITS/deliver-tick.service" ] && fail "service écrit"
 }
 
+test_install_of_an_unavailable_mode_names_the_other() {
+    local output
+    timer_home
+    no_systemd
+    stub_exit pgrep 0
+    output=$("$TIMER" install --systemd 2>&1)
+    assert_eq "78" "$?" "code de sortie"
+    assert_contains "$output" "deliver-timer install --cron" "mode possible"
+    assert_not_contains "$output" "ni démon cron actif" "pas de message faux"
+}
+
+test_failed_switch_keeps_the_running_timer() {
+    local output
+    timer_home
+    no_systemd
+    stub_exit pgrep 0
+    "$TIMER" install --cron > /dev/null
+    systemd_available
+    stub_exit systemctl.enable 1
+    output=$("$TIMER" install --systemd 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "reste en place" "message"
+    assert_contains "$(cat "$CRONTAB_FILE")" "# deliver-tick" "ligne cron gardée"
+    [ -x "$LAUNCHER" ] || fail "lanceur supprimé"
+    [ -e "$UNITS/deliver-tick.timer" ] && fail "unités gardées"
+}
+
+test_failed_reinstall_keeps_the_running_timer() {
+    timer_home
+    systemd_available
+    "$TIMER" install > /dev/null
+    machine_config '{"loop":{"interval":"2m"}}'
+    stub_exit systemctl.enable 1
+    "$TIMER" install > /dev/null 2>&1
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$(cat "$UNITS/deliver-tick.timer")" "OnUnitActiveSec=5m" "timer d'avant remis"
+    [ -f "$UNITS/deliver-tick.service" ] || fail "service d'avant supprimé"
+    [ -x "$LAUNCHER" ] || fail "lanceur supprimé"
+}
+
+test_install_never_overwrites_an_unreadable_crontab() {
+    local output
+    timer_home
+    no_systemd
+    stub_exit pgrep 0
+    crontab_table "0 1 * * * backup"
+    export CRONTAB_READ_ERROR="crontab: cannot open /var/spool/cron: permission denied"
+    output=$("$TIMER" install --cron 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    unset CRONTAB_READ_ERROR
+    assert_contains "$output" "crontab illisible" "message"
+    assert_eq "0 1 * * * backup" "$(cat "$CRONTAB_FILE")" "table gardée"
+    [ -e "$LAUNCHER" ] && fail "lanceur gardé"
+}
+
+test_install_cron_warns_about_uneven_intervals() {
+    local output
+    timer_home
+    no_systemd
+    stub_exit pgrep 0
+    machine_config '{"loop":{"interval":"45m"}}'
+    output=$("$TIMER" install)
+    assert_contains "$output" "inégaux" "45m"
+    machine_config '{"loop":{"interval":"15m"}}'
+    output=$("$TIMER" install)
+    assert_not_contains "$output" "inégaux" "15m"
+}
+
 test_install_without_timer_fails() {
     local output status
     timer_home
@@ -326,6 +461,8 @@ test_install_cron_keeps_other_lines() {
     assert_contains "$table" "*/5 * * * * PATH=" "intervalle"
     assert_not_contains "$table" "cd " "aucun dossier de dépôt"
     assert_contains "$table" "DELIVER_PLUGIN='deliver@test'" "clé du plugin"
+    assert_contains "$table" "XDG_STATE_HOME='$XDG_STATE_HOME'" "état de la machine"
+    assert_contains "$table" "XDG_CONFIG_HOME='$XDG_CONFIG_HOME'" "registre et réglages de la machine"
     assert_contains "$table" "DELIVER_TICK_LOG='$LOG'" "fichier de comptes rendus"
     assert_contains "$table" "'$LAUNCHER' # deliver-tick" "lanceur et marque"
     # The check runs under `env -i`, as cron would: the stubs lose STUB_LOG there,
@@ -496,6 +633,34 @@ test_status_with_a_launcher_of_another_version() {
     assert_contains "$output" "lanceur" "compte rendu"
 }
 
+test_status_partial_install() {
+    local output status
+    timer_home
+    systemd_available
+    "$TIMER" install > /dev/null
+    rm "$UNITS/deliver-tick.timer"
+    output=$("$TIMER" status)
+    status=$?
+    assert_eq "3" "$status" "code de sortie"
+    assert_contains "$output" "en partie" "compte rendu"
+    "$TIMER" remove > /dev/null
+    [ -e "$UNITS/deliver-tick.service" ] && fail "service gardé"
+    [ -e "$LAUNCHER" ] && fail "lanceur gardé"
+}
+
+test_status_cron_with_another_interval() {
+    local output status
+    timer_home
+    no_systemd
+    stub_exit pgrep 0
+    "$TIMER" install --cron > /dev/null
+    machine_config '{"loop":{"interval":"2m"}}'
+    output=$("$TIMER" status)
+    status=$?
+    assert_eq "3" "$status" "code de sortie"
+    assert_contains "$output" "2m" "intervalle de la configuration"
+}
+
 test_status_cron_without_daemon() {
     local status
     timer_home
@@ -607,6 +772,20 @@ test_launcher_trims_a_big_log() {
     DELIVER_PLUGIN=deliver@test DELIVER_TICK_LOG="$log" bash "$LAUNCHER_SOURCE"
     [ "$(stat -c %s "$log")" -lt 1048576 ] || fail "fichier non réduit"
     assert_eq "passage user @$SANDBOX/main" "$(tail -n 1 "$log")" "dernier passage gardé"
+}
+
+test_launcher_trims_the_log_once_when_starts_overlap() {
+    local log
+    timer_home
+    registry "$(registry_entry user "$(fake_plugin user)")"
+    log="$SANDBOX/x.log"
+    yes "ligne ancienne de compte rendu" | head -n 60000 > "$log"
+    DELIVER_PLUGIN=deliver@test DELIVER_TICK_LOG="$log" bash "$LAUNCHER_SOURCE" &
+    DELIVER_PLUGIN=deliver@test DELIVER_TICK_LOG="$log" bash "$LAUNCHER_SOURCE"
+    wait
+    [ "$(stat -c %s "$log")" -lt 1048576 ] || fail "fichier non réduit"
+    assert_eq "2" "$(grep -c "^passage user" "$log")" "deux passages gardés"
+    assert_eq "" "$(find "$SANDBOX" -maxdepth 1 -name 'x.log.??????')" "aucun fichier temporaire laissé"
 }
 
 test_launcher_check_verifies_gh_and_claude() {

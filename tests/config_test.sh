@@ -478,7 +478,7 @@ test_machine_reads_its_file() {
 
 test_machine_refuses_an_invalid_file() {
     local content output
-    for content in '{"loop": {"interval": "5 minutes"}}' '{"loop": {"interval": "0m"}}' '{"loop": {"interval": "010h"}}' '{"loop": {"maxParallel": 0}}' '{"loop": {"stallMinutes": 3}}' '{"board": {}}' '{"loop": 3}' '[]' '{"loop":'; do
+    for content in '{"loop": {"interval": "5 minutes"}}' '{"loop": {"interval": "0m"}}' '{"loop": {"interval": "00m"}}' '{"loop": {"maxParallel": 0}}' '{"loop": {"stallMinutes": 3}}' '{"board": {}}' '{"loop": 3}' '[]' '{"loop":'; do
         machine_file "$content"
         output=$("$CONFIG_BIN" machine .loop.interval 2>&1)
         assert_eq "1" "$?" "code de sortie pour $content"
@@ -489,6 +489,9 @@ test_machine_refuses_an_invalid_file() {
         "$CONFIG_BIN" show > /dev/null 2>&1
         assert_eq "1" "$?" "show pour $content"
     done
+    machine_file '{"loop": {"interval": "05m"}}'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "zéro en tête accepté"
     machine_file '{"loop": {"interval": "5 minutes"}}'
     output=$("$CONFIG_BIN" check 2>&1)
     assert_contains "$output" "loop.interval : durée non nulle au format de /loop attendue" "erreur de check"
