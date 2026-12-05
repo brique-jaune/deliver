@@ -239,6 +239,31 @@ for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status ==
     active=$((active + 1))
 done
 
+# The memory tidy: one background session in the main repository, launched
+# every memory.tidyDays days when the memory has notes and a place is free. It
+# never takes a delivery's place, and is stopped once finished or stalled.
+memory_name="deliver memory"
+memory_current=$(jq -c --arg name "$memory_name" 'first(.[] | select(.name == $name)) // empty' <<< "$sessions")
+if [ -n "$memory_current" ]; then
+    memory_id=$(jq -r '.id // ""' <<< "$memory_current")
+    if [ "$(jq -r .kind <<< "$memory_current")" = "background" ] && [ "$(jq -r .state <<< "$memory_current")" = "done" ]; then
+        stop_session "$memory_id" && report "mémoire : tri fini, session $memory_id arrêtée"
+    elif stalled "$memory_current"; then
+        stop_session "$memory_id" && report "mémoire : tri bloqué depuis $stall_minutes min, session $memory_id arrêtée"
+    else
+        report "mémoire : tri en cours$(session_suffix "$memory_id")"
+    fi
+elif "$DELIVER_BIN/deliver-memory" due 9>&-; then
+    if [ "$active" -ge "$max" ]; then
+        report "mémoire : tri en attente (plafond)"
+    elif output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg -n "$memory_name" --permission-mode auto --remote-control "$memory_name" "/deliver:memory --auto"); then
+        act "$DELIVER_BIN/deliver-memory" tidied
+        report "mémoire : tri lancé$(session_suffix "$(session_id_of "$output")")"
+    else
+        report "mémoire : lancement du tri en échec"
+    fi
+fi
+
 if [ "$dry_run" -eq 0 ]; then
     "$DELIVER_BIN/deliver-clean" 9>&-
 fi
