@@ -1,5 +1,5 @@
 {
   "name": "deliver",
-  "version": "0.8.0",
-  "description": "D'une issue GitHub à une PR prête à fusionner : /deliver:prepare (issue réécrite en ticket prêt à livrer), /deliver:manual, /deliver:auto (boucle de la machine sur les issues prêtes des projets GitHub, par un timer système ou /loop), /deliver:memory (tri de la mémoire partagée par les livraisons), /deliver:setup et /deliver:config, configurés par .claude/deliver.json."
+  "version": "0.9.0",
+  "description": "D'une issue GitHub à une PR prête à fusionner : /deliver:prepare (issue réécrite en ticket prêt à livrer), /deliver:manual, /deliver:auto (boucle de la machine sur les issues prêtes des projets GitHub, par un timer système ou /loop), /deliver:memory (tri de la mémoire partagée par les livraisons), /deliver:status (vue d'ensemble de la machine), /deliver:setup et /deliver:config, configurés par .claude/deliver.json."
 }

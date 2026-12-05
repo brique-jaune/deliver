@@ -1936,4 +1936,132 @@ test_lock_held_at_the_second_round_is_said_once() {
     [ -f "$XDG_STATE_HOME/deliver/inbox/acme__widgets__69" ] || fail "élément gardé pour le passage suivant"
 }
 
+# ---------------------------------------------------------------------------
+# The overview of /deliver:status (--overview).
+
+register_main() {
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\t%s\n' "$SANDBOX/main" acme/widgets >> "$XDG_CONFIG_HOME/deliver/repos"
+}
+
+test_overview_says_the_ceiling_used() {
+    local worktree output
+    register_main
+    worktree=$(add_worktree deliver-70)
+    issues 68 "70:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    output=$(cd / && "$TICK" --overview)
+    assert_contains "$output" "plafond : 1/2" "plafond utilisé"
+    assert_contains "$output" "acme/widgets#70 en cours (session a1)" "en cours"
+    assert_contains "$output" "acme/widgets#68 lancée" "lancement prévu"
+    assert_not_contains "$output" "[essai]" "sans préfixe"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_overview_says_the_ceiling_used_before_any_planned_stop() {
+    local running finished output
+    register_main
+    running=$(add_worktree deliver-70)
+    finished=$(add_worktree deliver-71)
+    issues "70:In progress" "71:In review"
+    sessions "$(session a1 "$running" background busy working)" "$(session a2 "$finished" background idle "done")"
+    no_open_pr
+    output=$("$TICK" --overview)
+    assert_contains "$output" "plafond : 2/2" "places prises maintenant"
+}
+
+test_overview_says_the_ceiling_of_a_repository() {
+    local worktree output
+    register_main
+    printf '%s\n' '{"loop": {"maxParallel": 1}}' > "$SANDBOX/main/.claude/deliver.local.json"
+    worktree=$(add_worktree deliver-70)
+    issues 68 "70:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    output=$("$TICK" --overview)
+    assert_contains "$output" "acme/widgets : plafond du dépôt 1/1" "plafond du dépôt"
+    assert_contains "$output" "acme/widgets#68 en attente (plafond)" "en attente"
+}
+
+test_overview_goes_on_while_the_machine_is_paused() {
+    local worktree output
+    register_main
+    "$BIN_DIR/deliver-pause" on > /dev/null
+    worktree=$(add_worktree deliver-70)
+    issues "70:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    output=$("$TICK" --overview)
+    assert_contains "$output" "acme/widgets#70 en cours (session a1)" "dépôt lu malgré la pause"
+    assert_not_contains "$output" "machine en pause" "pause laissée à la vue"
+}
+
+test_overview_counts_the_sessions_of_a_paused_repository() {
+    local worktree output
+    register_main
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$SANDBOX/main/.git/deliver.paused"
+    worktree=$(add_worktree deliver-70)
+    issues "70:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    output=$("$TICK" --overview)
+    assert_contains "$output" "acme/widgets : boucle en pause" "pause du dépôt"
+    assert_contains "$output" "plafond : 1/2" "sessions comptées"
+}
+
+test_overview_leaves_out_an_unregistered_repository() {
+    local output
+    issues 68
+    output=$("$TICK" --overview)
+    assert_contains "$output" "aucun dépôt suivi" "dépôt courant non inscrit laissé de côté"
+    assert_contains "$output" "plafond : 0/2" "plafond"
+    assert_not_contains "$output" "#68" "aucune issue"
+}
+
+test_overview_waits_for_a_running_pass() {
+    local output
+    register_main
+    issues 68
+    mkdir -p "$XDG_STATE_HOME/deliver"
+    hold_lock "$XDG_STATE_HOME/deliver/worker.lock" "$SANDBOX/release"
+    ( sleep 0.5; touch "$SANDBOX/release" ) &
+    output=$(AUTO_DELIVER_OVERVIEW_WAIT=8 "$TICK" --overview)
+    wait
+    assert_contains "$output" "acme/widgets#68 lancée" "lu une fois le passage fini"
+}
+
+test_overview_gives_up_on_a_long_pass() {
+    local output
+    register_main
+    issues 68
+    mkdir -p "$XDG_STATE_HOME/deliver"
+    hold_lock "$XDG_STATE_HOME/deliver/worker.lock" "$SANDBOX/release"
+    output=$(AUTO_DELIVER_OVERVIEW_WAIT=1 "$TICK" --overview)
+    touch "$SANDBOX/release"
+    wait
+    assert_contains "$output" "passage du worker en cours, pas fini après 1 s" "renonce"
+    assert_not_contains "$(stub_log)" "gh api" "aucune lecture du board"
+}
+
+test_overview_changes_nothing() {
+    local worktree output before after
+    register_main
+    worktree=$(add_worktree deliver-70)
+    add_worktree deliver-72 > /dev/null
+    issues 68 "70:In progress" "71:Ready" "72:In review"
+    open_pr CONFLICTING
+    "$BIN_DIR/deliver-inbox" add acme/widgets 71 webhook
+    sessions "$(session a1 "$worktree" background idle waiting)"
+    transcript_aged a1 50
+    memory_note
+    before=$(cd "$SANDBOX" && find state config main/.git/worktrees -type f ! -name '*.lock' -exec sha256sum {} + | sort)
+    output=$("$TICK" --overview)
+    after=$(cd "$SANDBOX" && find state config main/.git/worktrees -type f ! -name '*.lock' -exec sha256sum {} + | sort)
+    assert_eq "$before" "$after" "aucun fichier écrit"
+    assert_contains "$output" "acme/widgets#70 bloquée" "arrêt prévu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "aucun statut"
+    assert_not_contains "$(stub_log)" "gh project item-add" "aucun ajout au projet"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+    assert_not_contains "$(stub_log)" "teardown" "aucun ménage"
+}
+
 run_tests
