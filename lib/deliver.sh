@@ -386,9 +386,34 @@ sessions_json() {
     printf '%s\n' ${matched[@]+"${matched[@]}"} | jq -c -s .
 }
 
+# The name of a new delivery session: `deliver <repo>#N`, the repository
+# without its owner ($1), so that the sessions of several repositories on one
+# machine tell apart in `claude agents` and Remote Control.
+session_name() {
+    echo "deliver ${1#*/}#$2"
+}
+
+# The number in a session name, `deliver <repo>#N` for this repository ($2,
+# with or without owner) or the former `deliver #N`; nothing otherwise.
+issue_of_name() {
+    local name="$1" repo="${2#*/}" number=""
+    case "$name" in
+        "deliver #"*) number=${name#deliver #} ;;
+        *)
+            if [ -n "$repo" ]; then
+                case "$name" in
+                    "deliver $repo#"*) number=${name#"deliver $repo#"} ;;
+                esac
+            fi
+            ;;
+    esac
+    echo "$number"
+}
+
 # The issue a session delivers: the number of the worktree `deliver-<N>` its
 # directory is in ($2 is the path of these worktrees up to `deliver-`), else the
-# one of its name `deliver #N`; nothing for a session that delivers nothing.
+# one of its name (see issue_of_name, $3 the repository); nothing for a session
+# that delivers nothing.
 issue_of_session() {
     local cwd name number="" prefix="$2"
     cwd=$(jq -r .cwd <<< "$1")
@@ -399,20 +424,21 @@ issue_of_session() {
             number=${number%%/*}
             ;;
     esac
-    if [ -z "$number" ]; then
-        case "$name" in
-            "deliver #"*) number=${name#deliver #} ;;
-        esac
-    fi
+    [ -n "$number" ] || number=$(issue_of_name "$name" "${3:-}")
     echo "$number"
 }
 
+# The session of a delivery: in its worktree, or named after its issue ($3,
+# with the repository in $4: either name, see issue_of_name).
 session_for() {
     local sessions="$1"
     local worktree="$2"
-    local name="${3:-}"
-    jq -c --arg worktree "$worktree" --arg name "$name" \
-        '[.[] | select(.cwd == $worktree or (.cwd | startswith($worktree + "/")) or ($name != "" and .name == $name))] | first // empty' \
+    local number="${3:-}"
+    local repo="${4:-}"
+    local new=""
+    [ -n "$number" ] && [ -n "$repo" ] && new=$(session_name "$repo" "$number")
+    jq -c --arg worktree "$worktree" --arg old "${number:+deliver #$number}" --arg new "$new" \
+        '[.[] | select(.cwd == $worktree or (.cwd | startswith($worktree + "/")) or ($old != "" and .name == $old) or ($new != "" and .name == $new))] | first // empty' \
         <<< "$sessions"
 }
 
@@ -528,3 +554,6 @@ review_activity() {
     jq -n -r --argjson pr "$(jq -c '.[0]' <<< "$prs")" --argjson issue "$issue" \
         "{pr: \$pr, issue: \$issue} | $REVIEW_ACTIVITY_FILTER"
 }
+
+# shellcheck source=lib/machine.sh
+source "$DELIVER_LIB_DIR/machine.sh"
