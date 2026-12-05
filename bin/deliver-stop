@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+usage() {
+    echo "usage : deliver-stop [--check | --resume]" >&2
+    exit 1
+}
+
+[ "$#" -le 1 ] || usage
+
+case "${1:-}" in
+    --check)
+        if notice=$(pause_notice); then
+            echo "$notice" >&2
+            exit 1
+        fi
+        exit 0
+        ;;
+    --resume)
+        file=$(pause_file)
+        if [ ! -e "$file" ]; then
+            echo "aucune pause à retirer ($file)."
+            exit 0
+        fi
+        rm -f -- "$file"
+        ready="ready"
+        if load_config 2> /dev/null; then
+            ready=$STATUS_READY
+        fi
+        echo "pause retirée ($file) : le prochain passage de la boucle reprend le tri. Les issues coupées restent où l'arrêt les a mises : remets-les en « $ready » dans le projet pour les relancer, et relance /deliver:auto si la boucle ne tourne plus."
+        exit 0
+        ;;
+    "") ;;
+    *) usage ;;
+esac
+
+failed=0
+
+# 1. The pause first, before anything that can fail: no pass launches anything
+# from now on, whatever happens next.
+file=$(pause_file)
+if [ -e "$file" ]; then
+    since=$(head -n 1 "$file" 2> /dev/null || true)
+    echo "pause déjà posée${since:+ depuis $since} ($file)."
+else
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$file"
+    echo "pause posée ($file) : plus aucun passage de la boucle ne lance, ne reprend ni n'arrête de session."
+fi
+
+config_ok=1
+if ! load_config; then
+    config_ok=0
+    failed=1
+fi
+root=$(main_root)
+
+# 2. A pass that started before the pause may still launch a session: wait for
+# it to end, so that its sessions are in the list below.
+wait=${AUTO_DELIVER_STOP_WAIT:-120}
+if ! wait_lock "$wait"; then
+    echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
+    failed=1
+fi
+
+if ! sessions=$(sessions_json); then
+    echo "« claude agents --json » a échoué ou n'a pas rendu une liste : aucune session arrêtée. La pause reste posée ; arrête les livraisons à la main (claude agents, puis claude stop <id>)." >&2
+    exit 1
+fi
+
+issues=""
+if [ "$config_ok" -eq 1 ] && ! issues=$(project_issues); then
+    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions sont arrêtées, mais aucune colonne n'est changée."
+    issues=""
+    failed=1
+fi
+
+status_of() {
+    jq -r --argjson number "$1" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
+}
+
+comment_body() {
+    cat <<EOF
+<!-- deliver:stopped -->
+La livraison a été coupée par un arrêt d'urgence (\`deliver-stop\`) : sa session est arrêtée, peut-être au milieu d'une étape. Le worktree, la branche et la PR éventuelle restent en place : rien n'a été supprimé ni poussé.
+
+Pour la relancer : retire la pause (\`/deliver:auto resume\`), puis remets le ticket en « $STATUS_READY » dans le projet. La livraison reprendra dans son worktree, depuis ses commits et les commentaires de l'issue.
+EOF
+}
+
+# 3. Every delivery session of this repository, busy or not. An interactive one
+# has a human in front of it, and may be the very session running this command:
+# it is left open.
+worktrees_prefix="$root/.claude/worktrees/deliver-"
+handled=" "
+count=0
+while read -r current; do
+    [ -n "$current" ] || continue
+    number=$(issue_of_session "$current" "$worktrees_prefix")
+    [ -n "$number" ] || continue
+    count=$((count + 1))
+    id=$(jq -r '.id // ""' <<< "$current")
+    if [ "$(jq -r .kind <<< "$current")" != "background" ]; then
+        echo "#$number : session interactive${id:+ $id} laissée ouverte, à fermer à la main si besoin"
+        continue
+    fi
+    if [ -z "$id" ] || ! claude stop "$id" > /dev/null 2>&1 9>&-; then
+        echo "#$number : arrêt de la session${id:+ $id} en échec, à arrêter à la main (claude stop ${id:-<id>})"
+        failed=1
+        continue
+    fi
+    line="#$number : session $id arrêtée"
+    case "$number" in
+        *[!0-9]*)
+            echo "$line"
+            continue
+            ;;
+    esac
+    if [ -z "$issues" ]; then
+        echo "$line, colonne non lue"
+        continue
+    fi
+    if [[ "$handled" == *" $number "* ]]; then
+        echo "$line"
+        continue
+    fi
+    handled="$handled$number "
+    status=$(status_of "$number")
+    if [ "$status" != "$STATUS_IN_PROGRESS" ] && [ "$status" != "$STATUS_READY" ]; then
+        echo "$line, issue laissée en « ${status:-hors du projet} »"
+        continue
+    fi
+    # 4. Back to a human, with the way to start again.
+    if ! set_status "$number" "$STATUS_NEEDS_HUMAN" 9>&-; then
+        echo "$line, passage en « $STATUS_NEEDS_HUMAN » en échec ($SCOPE_HINT)"
+        failed=1
+        continue
+    fi
+    if ! gh issue comment "$number" --body "$(comment_body)" > /dev/null 9>&-; then
+        echo "$line, issue en « $STATUS_NEEDS_HUMAN », commentaire en échec"
+        failed=1
+        continue
+    fi
+    echo "$line, issue en « $STATUS_NEEDS_HUMAN »"
+done <<< "$(jq -c '.[]' <<< "$sessions")"
+[ "$count" -gt 0 ] || echo "aucune session de livraison à arrêter."
+
+# 5. What stays: nothing is removed, nothing is pushed.
+prs=""
+prs_ok=1
+worktrees=$(delivery_worktrees)
+if [ -n "$worktrees" ]; then
+    if ! prs=$(gh pr list --state open --limit 200 --json number,headRefName 9>&-) || ! jq -e 'type == "array"' <<< "$prs" > /dev/null 2>&1; then
+        prs='[]'
+        prs_ok=0
+    fi
+fi
+while read -r worktree; do
+    [ -n "$worktree" ] || continue
+    branch=$(worktree_branch "$worktree")
+    pr=$(jq -r --arg branch "$branch" 'first(.[] | select(.headRefName == $branch) | .number) // ""' <<< "$prs")
+    echo "en place : $(basename "$worktree"), branche $branch${pr:+, PR #$pr}"
+done <<< "$worktrees"
+[ "$prs_ok" -eq 1 ] || echo "PR ouvertes non lues (gh pr list en échec) : elles restent ouvertes."
+echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées en « ${STATUS_READY:-ready} »."
+exit "$failed"

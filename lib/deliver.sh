@@ -148,13 +148,26 @@ load_config() {
     STATUS_DONE=$(config_get .statuses.done)
 }
 
+lock_file() {
+    echo "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/auto-deliver.lock"
+}
+
 take_lock() {
     [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ] && return 0
-    exec 9> "$(git -C "$(main_root)" rev-parse --path-format=absolute --git-common-dir)/auto-deliver.lock"
+    exec 9> "$(lock_file)"
     if ! flock -n 9; then
         echo "passage déjà en cours"
         exit 0
     fi
+    export AUTO_DELIVER_LOCK_HELD=1
+}
+
+# Waits at most $1 seconds for the lock, so that a pass already running ends
+# before going on; fails when it is still held.
+wait_lock() {
+    [ -n "${AUTO_DELIVER_LOCK_HELD:-}" ] && return 0
+    exec 9> "$(lock_file)"
+    flock -w "$1" 9 || return 1
     export AUTO_DELIVER_LOCK_HELD=1
 }
 
@@ -224,6 +237,27 @@ sessions_json() {
         matched+=("$(jq -c --arg cwd "$(realpath -m "$cwd")" '.cwd = $cwd' <<< "$session")")
     done <<< "$output"
     printf '%s\n' ${matched[@]+"${matched[@]}"} | jq -c -s .
+}
+
+# The issue a session delivers: the number of the worktree `deliver-<N>` its
+# directory is in ($2 is the path of these worktrees up to `deliver-`), else the
+# one of its name `deliver #N`; nothing for a session that delivers nothing.
+issue_of_session() {
+    local cwd name number="" prefix="$2"
+    cwd=$(jq -r .cwd <<< "$1")
+    name=$(jq -r .name <<< "$1")
+    case "$cwd" in
+        "$prefix"*)
+            number=${cwd#"$prefix"}
+            number=${number%%/*}
+            ;;
+    esac
+    if [ -z "$number" ]; then
+        case "$name" in
+            "deliver #"*) number=${name#deliver #} ;;
+        esac
+    fi
+    echo "$number"
 }
 
 session_for() {
