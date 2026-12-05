@@ -746,6 +746,22 @@ for i in "${!R_PATH[@]}"; do
     R_ACTIVE+=(0)
 done
 
+# The overview says the places taken now, before the triage drops the sessions
+# it would stop.
+if [ "$overview" -eq 1 ]; then
+    used=0
+    for i in "${!R_PATH[@]}"; do
+        R_ACTIVE[i]=$(active_of "$i")
+        used=$((used + R_ACTIVE[i]))
+    done
+    report "plafond : $used/$global_max"
+    for i in "${!R_PATH[@]}"; do
+        [ "${R_STATE[i]}" = ok ] || continue
+        enter_repo "$i"
+        [ -z "$repo_max" ] || report "$repo : plafond du dépôt ${R_ACTIVE[i]}/$repo_max"
+    done
+fi
+
 for round in 1 2; do
     # Triage, one repository at a time, under its lock.
     worked=0
@@ -777,14 +793,6 @@ for round in 1 2; do
         R_ACTIVE[i]=$(active_of "$i")
         global_active=$((global_active + R_ACTIVE[i]))
     done
-    if [ "$overview" -eq 1 ] && [ "$round" -eq 1 ]; then
-        report "plafond : $global_active/$global_max"
-        for i in "${!R_PATH[@]}"; do
-            [ "${R_STATE[i]}" = ok ] || continue
-            enter_repo "$i"
-            [ -z "$repo_max" ] || report "$repo : plafond du dépôt ${R_ACTIVE[i]}/$repo_max"
-        done
-    fi
 
     # Launches, in turn between the repositories, smallest number first in each.
     progress=1

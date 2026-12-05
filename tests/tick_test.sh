@@ -1944,6 +1944,18 @@ test_overview_says_the_ceiling_used() {
     assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
 }
 
+test_overview_says_the_ceiling_used_before_any_planned_stop() {
+    local running finished output
+    register_main
+    running=$(add_worktree deliver-70)
+    finished=$(add_worktree deliver-71)
+    issues "70:In progress" "71:In review"
+    sessions "$(session a1 "$running" background busy working)" "$(session a2 "$finished" background idle done)"
+    no_open_pr
+    output=$("$TICK" --overview)
+    assert_contains "$output" "plafond : 2/2" "places prises maintenant"
+}
+
 test_overview_says_the_ceiling_of_a_repository() {
     local worktree output
     register_main

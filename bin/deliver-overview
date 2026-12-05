@@ -14,9 +14,10 @@ if [ "$#" -ne 0 ]; then
     exit 1
 fi
 
-# The inbox first: the dry run works on a copy, but a pass may follow it.
-inbox=$("$DELIVER_BIN/deliver-inbox" list 2>&1) || inbox="inbox illisible : $inbox"
 tick=$("$DELIVER_BIN/deliver-tick" --overview 2>&1 9>&-) || true
+# The inbox once the dry run has had the lock of the worker: a pass that was
+# running has taken what it took.
+inbox=$("$DELIVER_BIN/deliver-inbox" list 2>&1) || inbox="inbox illisible : $inbox"
 TICK_LINES=()
 while IFS= read -r line; do
     [ -n "$line" ] && TICK_LINES+=("$line")
@@ -84,7 +85,7 @@ handover_link() {
 # What follows the line of an issue in review: the open PR of its worktree.
 pr_link() {
     local path="$1" name="$2" number="$3" branch prs url
-    if ! branch=$(git -C "$path/.claude/worktrees/deliver-$number" rev-parse --abbrev-ref HEAD 2> /dev/null) \
+    if ! branch=$(worktree_branch "$path/.claude/worktrees/deliver-$number" 2> /dev/null) \
         || ! prs=$(cd "$path" && gh pr list --repo "$name" --head "$branch" --state open --limit 1 --json url 2> /dev/null 9>&-); then
         echo ", PR illisible"
         return
@@ -110,54 +111,86 @@ line_of() {
     esac
 }
 
-# The lines of an action the dry run only plans (a launch, a resume, a stop, an
-# item dropped from the inbox).
-PLANNED='(lancée|lancé|reprise|arrêtée|supprimé)([ ,(]|$)'
+# The lines of an action the dry run only plans: a launch, a resume, a touch-up,
+# a stop, the memory tidy, items dropped from the inbox.
+PLANNED='^(#[0-9]+ (lancée|reprise)( \(|$)|#[0-9]+ bloquée |#[0-9]+ en revue : .*, retouche lancée$|mémoire : tri (lancé|fini|bloqué)|.*élément\(s\) de l.inbox supprimé\(s\)$)'
+
+# A line of the dry run, without its repository, as the overview says it.
+annotate() {
+    local rest="$1"
+    if [[ "$rest" =~ $PLANNED ]]; then
+        rest="$rest ($when)"
+    fi
+    echo "$rest"
+}
 
 registered=$(registry_lines)
 attach=0
+# Said by the blocks of the repositories, or by the line below.
+for i in "${!TICK_LINES[@]}"; do
+    case "${TICK_LINES[i]}" in
+        "aucun dépôt suivi"*) USED[i]=1 ;;
+    esac
+done
 if [ -z "$registered" ]; then
     echo
     echo "Aucun dépôt inscrit ($(registry_file)) : lance /deliver:auto dans un dépôt configuré pour l'inscrire."
-    for i in "${!TICK_LINES[@]}"; do
-        case "${TICK_LINES[i]}" in
-            "aucun dépôt suivi"*) USED[i]=1 ;;
-        esac
-    done
 fi
+names=" "
 while IFS=$'\t' read -r path name; do
     [ -n "$path" ] || continue
     state=$(registry_state "$path")
+    lowered=$(lowercase "$name")
+    duplicate=0
+    # As the worker does: of two clones registered under one name, the first
+    # one found keeps it.
+    case "$state" in
+        "ignoré : dépôt absent" | "ignoré : pas un dépôt Git") ;;
+        *)
+            if [[ "$names" == *" $lowered "* ]]; then
+                duplicate=1
+                state="ignoré : $name déjà inscrit pour un autre chemin, un seul clone par dépôt GitHub (deliver-repos remove $path)"
+            else
+                names="$names$lowered "
+            fi
+            ;;
+    esac
     if [ "$state" = suivi ] && AUTO_DELIVER_ROOT=$path pause_notice > /dev/null 2>&1; then
         state="en pause d'urgence"
     fi
-    echo
-    echo "$name ($path) : $state"
-    said=0
+    body=()
     for i in "${!TICK_LINES[@]}"; do
+        [ "$duplicate" -eq 0 ] || break
         [ "${USED[i]}" -eq 0 ] || continue
         rest=$(line_of "${TICK_LINES[i]}" "$name")
         [ -n "$rest" ] || continue
         USED[i]=1
-        # The state above says it already.
         case "$state:$rest" in
-            ignoré*:ignoré* | "non suivi"*:ignoré*) continue ;;
+            # Said in the block of the other clone.
+            *:"ignoré pour "*) continue ;;
+            # The worker says why, and what to do.
+            ignoré*:ignoré*)
+                state=$rest
+                continue
+                ;;
+            "non suivi"*:ignoré*) continue ;;
         esac
-        if [[ "$rest" =~ $PLANNED ]]; then
-            rest="$rest ($when)"
-        fi
+        rest=$(annotate "$rest")
         if [[ "$rest" =~ ^#([0-9]+)\ en\ pause ]]; then
             rest="$rest$(handover_link "$path" "$name" "${BASH_REMATCH[1]}")"
         elif [[ "$rest" =~ ^#([0-9]+)\ en\ revue ]]; then
             rest="$rest$(pr_link "$path" "$name" "${BASH_REMATCH[1]}")"
         fi
         case "$rest" in
-            *"(session "*) attach=1 ;;
+            *"session "*) attach=1 ;;
         esac
-        echo "  $rest"
-        said=1
+        body+=("$rest")
     done
-    if [ "$said" -eq 0 ] && [ "$state" = suivi ]; then
+    echo
+    echo "$name ($path) : $state"
+    if [ "${#body[@]}" -gt 0 ]; then
+        printf '  %s\n' "${body[@]}"
+    elif [ "$state" = suivi ]; then
         if [ -n "$ceiling" ]; then
             echo "  rien en cours"
         else
@@ -175,7 +208,19 @@ if [ -z "$inbox" ]; then
     echo "  vide"
 else
     while IFS= read -r line; do
-        echo "  ${line//$'\t'/  }"
+        item=${line%%$'\t'*}
+        next=""
+        # What the next pass does with it, as the dry run said it.
+        for i in "${!TICK_LINES[@]}"; do
+            case "$(lowercase "${TICK_LINES[i]}")" in
+                "$item "*)
+                    next=$(annotate "#${item##*#}${TICK_LINES[i]:${#item}}")
+                    next=${next#"#${item##*#} "}
+                    break
+                    ;;
+            esac
+        done
+        echo "  ${line//$'\t'/  }${next:+ ; état : $next}"
     done <<< "$inbox"
 fi
 

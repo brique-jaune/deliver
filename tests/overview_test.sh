@@ -216,6 +216,124 @@ test_running_pass_is_said() {
     assert_contains "$(section Inbox)" "acme/widgets#71" "inbox lue"
 }
 
+test_emergency_pause_plans_nothing() {
+    register_main
+    date -u +%Y-%m-%dT%H:%M:%SZ > "$SANDBOX/main/.git/deliver.paused"
+    board "68:Ready"
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/widgets)" "rien n'est lancé" "détail de la pause"
+    assert_not_contains "$(section acme/widgets)" "(au prochain passage)" "aucune action prévue"
+}
+
+test_ignored_repository_keeps_what_to_do() {
+    register_main
+    printf '%s\t%s\n' "$SANDBOX/gone" acme/gone >> "$XDG_CONFIG_HOME/deliver/repos"
+    board
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/gone)" "pour l'oublier" "consigne gardée"
+}
+
+test_invalid_repository_configuration() {
+    register_main
+    config_set 'del(.statuses)'
+    board
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/widgets)" "acme/widgets ($SANDBOX/main) : ignoré : configuration invalide" "état"
+    assert_contains "$(section acme/widgets)" "/deliver:setup" "comment corriger"
+}
+
+test_only_unfollowed_repositories() {
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    git init -q -b main "$SANDBOX/plain"
+    printf '%s\t%s\n' "$SANDBOX/plain" acme/plain > "$XDG_CONFIG_HOME/deliver/repos"
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/plain)" "non suivi" "état"
+    assert_not_contains "$OUTPUT" "aucun dépôt suivi" "pas de doublon"
+}
+
+test_two_clones_under_one_name() {
+    register_main
+    other_repo acme/widgets
+    board "68:Ready"
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section "acme/widgets ($SANDBOX/main)")" "#68 lancée" "le premier clone livre"
+    assert_not_contains "$(section "acme/widgets ($SANDBOX/main)")" "ignoré pour" "ligne de l'autre clone rangée ailleurs"
+    assert_contains "$(section "acme/widgets ($SANDBOX/other)")" "ignoré : acme/widgets déjà inscrit pour un autre chemin" "le second ignoré"
+    assert_not_contains "$(section "acme/widgets ($SANDBOX/other)")" "rien en cours" "rien dit de faux"
+}
+
+test_handover_links() {
+    local stalled
+    register_main
+    stalled=$(add_worktree deliver-72)
+    add_worktree deliver-74 > /dev/null
+    add_worktree deliver-75 > /dev/null
+    add_worktree deliver-76 > /dev/null
+    board "72:Needs human" "74:Needs human" "75:Needs human" "76:Needs human"
+    sessions "$(session s1 "$stalled" idle waiting)"
+    stub_output gh.issue-view-72 '{"comments":[{"body":"<!-- deliver:stalled -->\nBloquée","url":"https://x.test/72#c1"}]}'
+    stub_output gh.issue-view-74 '{"comments":[{"body":"<!-- deliver:pause -->\nA ?","url":"https://x.test/74#c1"},{"body":"<!-- deliver:stopped -->\nArrêt","url":"https://x.test/74#c2"}]}'
+    stub_output gh.issue-view-75 '{"comments":[{"body":"Une question","url":"https://x.test/75#c1"}]}'
+    stub_exit gh.issue-view-76 1
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/widgets)" "#72 en pause (Needs human, session s1), blocage : https://x.test/72#c1" "blocage"
+    assert_contains "$(section acme/widgets)" "#74 en pause (Needs human), arrêt d'urgence : https://x.test/74#c2" "dernier passage de main"
+    assert_contains "$(section acme/widgets)" "#75 en pause (Needs human), sans commentaire de pause" "sans marqueur"
+    assert_contains "$(section acme/widgets)" "#76 en pause (Needs human), lien de la question illisible" "lecture en échec"
+    assert_contains "$OUTPUT" "claude attach <id>" "session en pause ouvrable"
+}
+
+test_review_without_pr_or_unreadable() {
+    register_main
+    add_worktree deliver-73 > /dev/null
+    board "73:In review"
+    stub_output gh.issue-view-73 '{"comments":[]}'
+    stub_output gh.pr-list '[]'
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/widgets)" "#73 en revue, aucune PR ouverte" "sans PR"
+    rm -f "$STUB_DIR/gh.pr-list.out"
+    stub_output gh.pr-list.1 '[]'
+    stub_exit gh.pr-list.2 1
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/widgets)" "#73 en revue, PR illisible" "lecture en échec"
+}
+
+test_invalid_machine_configuration() {
+    register_main
+    board
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\n' '{"loop": 3}' > "$XDG_CONFIG_HOME/deliver/config.json"
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section Machine)" "configuration invalide : loop" "erreur dite"
+    assert_not_contains "$(section Machine)" "rythme" "pas de rythme"
+    assert_contains "$(section acme/widgets)" "issues non lues" "dépôts non lus"
+}
+
+test_agents_failure_is_said() {
+    register_main
+    board "68:Ready"
+    stub_exit claude.agents 1
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section acme/widgets)" "issues non lues (voir Autres messages)" "dépôt non lu"
+    assert_contains "$(section Autres)" "claude agents" "raison"
+}
+
+test_inbox_item_says_what_the_next_pass_does() {
+    register_main
+    board "71:Ready"
+    "$BIN_DIR/deliver-inbox" add acme/widgets 71 webhook
+    OUTPUT=$("$OVERVIEW")
+    assert_contains "$(section Inbox)" "webhook ; état : lancée (au prochain passage)" "ce que fera le passage"
+}
+
+test_no_lock_is_left_held() {
+    register_main
+    board "68:Ready"
+    "$OVERVIEW" > /dev/null
+    flock -n "$XDG_STATE_HOME/deliver/worker.lock" true || fail "verrou du worker rendu"
+    flock -n "$SANDBOX/main/.git/auto-deliver.lock" true || fail "verrou du dépôt rendu"
+}
+
 test_usage() {
     "$OVERVIEW" extra > /dev/null 2>&1
     assert_eq "1" "$?" "code de sortie"
