@@ -19,6 +19,21 @@ fail() {
     exit 1
 }
 
+# With cron, the reports go to a file, the launcher's own errors included: they
+# would otherwise leave by mail, or nowhere on a machine without one.
+log=${DELIVER_TICK_LOG:-}
+if [ -n "$log" ] && [ "${1:-}" != "--check" ]; then
+    mkdir -p "$(dirname "$log")" || fail "dossier du fichier de comptes rendus impossible à créer : $log"
+    # Past 1 MiB, only the most recent half of the reports is kept. The file is
+    # rewritten in place: a pass still running keeps appending to it.
+    if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
+        tail -c 524288 "$log" | tail -n +2 > "$log.tmp" && cat "$log.tmp" > "$log"
+        rm -f "$log.tmp"
+    fi
+    exec >> "$log" 2>&1
+    echo "== $(date '+%Y-%m-%d %H:%M:%S')"
+fi
+
 plugin=${DELIVER_PLUGIN:-}
 [ -n "$plugin" ] || fail "DELIVER_PLUGIN absent : réinstalle le timer (deliver-timer install)"
 registry=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json
@@ -51,17 +66,4 @@ if [ "${1:-}" = "--check" ]; then
     exit "$status"
 fi
 
-log=${DELIVER_TICK_LOG:-}
-if [ -z "$log" ]; then
-    exec "$tick"
-fi
-
-mkdir -p "$(dirname "$log")" || fail "dossier du fichier de comptes rendus impossible à créer : $log"
-# Past 1 MiB, only the most recent half of the reports is kept.
-if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
-    tail -c 524288 "$log" | tail -n +2 > "$log.tmp" && mv "$log.tmp" "$log"
-fi
-{
-    echo "== $(date '+%Y-%m-%d %H:%M:%S')"
-    "$tick"
-} >> "$log" 2>&1
+exec "$tick"

@@ -386,6 +386,20 @@ test_stall_delay_comes_from_config() {
     assert_contains "$output" "#68 en cours" "compte rendu"
 }
 
+test_stall_reads_transcripts_of_claude_config_dir() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" background idle waiting)"
+    export CLAUDE_CONFIG_DIR="$SANDBOX/claude-config"
+    export AUTO_DELIVER_PROJECTS_DIR="$CLAUDE_CONFIG_DIR/projects"
+    transcript_aged a1 50
+    unset AUTO_DELIVER_PROJECTS_DIR
+    output=$("$TICK")
+    unset CLAUDE_CONFIG_DIR
+    assert_contains "$output" "#68 bloquée depuis 45 min" "transcription lue dans CLAUDE_CONFIG_DIR"
+}
+
 test_stalled_interactive_session_is_left_alone() {
     local worktree output
     worktree=$(add_worktree deliver-68)

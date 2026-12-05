@@ -12,7 +12,7 @@ fi
 load_config || exit 1
 max=${AUTO_DELIVER_MAX:-$(config_get .loop.maxParallel)}
 stall_minutes=${AUTO_DELIVER_STALL_MINUTES:-$(config_get .loop.stallMinutes)}
-projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
+projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}
 root=$(main_root)
 prefix=""
 [ "$dry_run" -eq 1 ] && prefix="[essai] "

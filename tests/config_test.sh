@@ -43,6 +43,8 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.statuses.inReview = "Ready"' "statuses : les cinq colonnes doivent être distinctes"
     assert_invalid '.loop.interval = "5 minutes"' "loop.interval"
     assert_invalid '.loop.interval = "m5"' "loop.interval"
+    assert_invalid '.loop.interval = "0m"' "loop.interval"
+    assert_invalid '.loop.interval = "010h"' "loop.interval"
     assert_invalid '.loop.maxParallel = 0' "loop.maxParallel"
     assert_invalid '.loop.stallMinutes = -1' "loop.stallMinutes"
     assert_invalid '.loop.stallMinutes = "45"' "loop.stallMinutes"
