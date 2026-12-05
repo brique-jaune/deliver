@@ -300,15 +300,19 @@ test_unfinished_sweep_says_nothing_without_such_delivery() {
 }
 
 test_columns_are_read_again_after_the_wait() {
-    local output
+    local output code
     add_worktree deliver-68 > /dev/null
     stub_repo
     stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In progress")")"
     stub_output gh.api-graphql.2 "$(items_page "$(item_node 68 "In review")")"
+    stub_output gh.pr-list '[]'
     sessions
-    output=$("$STOP")
+    code=0
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
     assert_not_contains "$(stub_log)" "gh issue comment 68" "colonne fraîche : rien à rendre"
     assert_not_contains "$output" "#68" "68 non touchée"
+    assert_not_contains "$output" "Arrêt incomplet" "arrêt complet"
 }
 
 test_failed_second_board_read_hands_back_nothing() {
@@ -317,12 +321,43 @@ test_failed_second_board_read_hands_back_nothing() {
     stub_repo
     stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In progress")")"
     stub_exit gh.api-graphql.2 1
+    stub_output gh.pr-list '[]'
     sessions
     output=$("$STOP") || code=$?
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "seconde lecture du projet 7 de acme en échec" "compte rendu"
+    assert_contains "$output" "#68 : sans session vue, laissée en « In progress »" "livraison sans session nommée"
+    assert_contains "$output" "Arrêt incomplet : relance deliver-stop" "consigne"
     assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
     assert_not_contains "$(stub_log)" "gh project item-edit" "aucune colonne changée"
+}
+
+test_session_launched_while_columns_are_unsure_is_stopped_only() {
+    local first second output code=0
+    first=$(add_worktree deliver-68)
+    second=$(add_worktree deliver-69)
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In progress")" "$(item_node 69 "Ready")" "$(item_node 70 "Needs human")")"
+    stub_exit gh.api-graphql.2 1
+    stub_output gh.pr-list '[]'
+    stub_output claude.agents.1 "[$(session a1 "$first" "deliver #68" background busy working)]"
+    stub_output claude.agents.2 "[$(session a1 "$first" "deliver #68" background busy working),$(session b2 "$second" "deliver #69" background busy working),$(session c3 "$SANDBOX/main" "deliver #70" background idle "done")]"
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "première lecture sûre"
+    assert_contains "$(stub_log)" "claude stop b2" "session lancée pendant l'attente arrêtée"
+    assert_contains "$output" "#69 : session b2 arrêtée, colonne plus sûre : issue non rendue, relance deliver-stop" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur une colonne périmée"
+    assert_not_contains "$(stub_log)" "claude stop c3" "session en pause gardée d'après la première lecture"
+}
+
+test_unreadable_board_says_no_comment_is_posted() {
+    local output
+    stub_repo
+    stub_exit gh.api-graphql 1
+    sessions
+    output=$("$STOP") || true
+    assert_contains "$output" "ni aucun commentaire posté" "compte rendu"
 }
 
 test_failed_second_read_hands_back_no_delivery_without_session() {

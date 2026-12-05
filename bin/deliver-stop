@@ -60,7 +60,7 @@ worktrees_prefix="$root/.claude/worktrees/deliver-"
 
 issues=""
 if [ "$config_ok" -eq 1 ] && ! issues=$(project_issues); then
-    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions seront arrêtées, mais aucune colonne ne sera changée."
+    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions seront arrêtées, même celles en pause, mais aucune colonne ne sera changée ni aucun commentaire posté."
     issues=""
     failed=1
 fi
@@ -80,6 +80,7 @@ EOF
 }
 
 seen=" "
+fresh=1
 owned=" "
 handled=" "
 count=0
@@ -163,6 +164,10 @@ sweep() {
             echo "$line, colonne non lue"
             continue
         fi
+        if [ "$fresh" -eq 0 ]; then
+            echo "$line, colonne plus sûre : issue non rendue, relance deliver-stop"
+            continue
+        fi
         if [[ "$handled" == *" $number "* ]]; then
             echo "$line"
             continue
@@ -186,18 +191,25 @@ sweep "$sessions"
 
 # 3. A pass that started before the pause may still launch a session: wait for
 # it to end, then stop what it launched.
+# The columns may have changed during the wait: issues are handed back on
+# fresh ones only (fresh=0: stop, but change and post nothing). The first read
+# still names the deliveries left without a session.
 wait=${AUTO_DELIVER_STOP_WAIT:-60}
 complete=1
 if ! wait_lock "$wait"; then
-    echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
+    echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session ou changer une colonne après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
     failed=1
     complete=0
-elif [ -n "$issues" ] && ! issues=$(project_issues); then
-    # The columns may have changed during the wait: decide on fresh ones only.
-    echo "seconde lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les colonnes ne sont plus sûres. Relance deliver-stop."
-    issues=""
-    failed=1
-    complete=0
+    fresh=0
+elif [ -n "$issues" ]; then
+    if again=$(project_issues); then
+        issues=$again
+    else
+        echo "seconde lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les colonnes ne sont plus sûres. Relance deliver-stop."
+        failed=1
+        complete=0
+        fresh=0
+    fi
 fi
 if sessions=$(sessions_json); then
     sweep "$sessions"
@@ -244,5 +256,6 @@ while read -r worktree; do
     echo "en place : $(basename "$worktree"), branche $branch${pr:+, PR #$pr}"
 done <<< "$worktrees"
 [ "$prs_ok" -eq 1 ] || echo "PR ouvertes non lues (gh pr list en échec) : elles restent ouvertes."
+[ "$failed" -eq 0 ] || echo "Arrêt incomplet : relance deliver-stop jusqu'à un code de sortie 0 avant de reprendre."
 echo "Rien n'a été supprimé ni poussé. Pour reprendre : /deliver:auto resume (ou rm $file), puis remets les issues coupées ou mises en attente en « ${STATUS_READY:-ready} »."
 exit "$failed"
