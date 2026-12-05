@@ -247,7 +247,16 @@ memory_current=$(jq -c --arg name "$memory_name" 'first(.[] | select(.name == $n
 if [ -n "$memory_current" ]; then
     memory_id=$(jq -r '.id // ""' <<< "$memory_current")
     if [ "$(jq -r .kind <<< "$memory_current")" = "background" ] && [ "$(jq -r .state <<< "$memory_current")" = "done" ]; then
-        stop_session "$memory_id" && report "mémoire : tri fini, session $memory_id arrêtée"
+        if stop_session "$memory_id"; then
+            line="mémoire : tri fini, session $memory_id arrêtée"
+            proposals=$("$DELIVER_BIN/deliver-memory" proposals --count 9>&-) || proposals=0
+            if [ "$proposals" -eq 1 ]; then
+                line="$line ; 1 proposition pour les conventions, à voir avec /deliver:memory"
+            elif [ "$proposals" -gt 1 ]; then
+                line="$line ; $proposals propositions pour les conventions, à voir avec /deliver:memory"
+            fi
+            report "$line"
+        fi
     elif stalled "$memory_current"; then
         stop_session "$memory_id" && report "mémoire : tri bloqué depuis $stall_minutes min, session $memory_id arrêtée"
     else

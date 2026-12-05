@@ -947,6 +947,17 @@ test_finished_memory_tidy_is_stopped() {
     output=$("$TICK")
     assert_contains "$(stub_log)" "claude stop m1" "arrêt"
     assert_contains "$output" "mémoire : tri fini, session m1 arrêtée" "compte rendu"
+    assert_not_contains "$output" "proposition" "aucune proposition"
+}
+
+test_finished_memory_tidy_reports_its_proposals() {
+    local output
+    printf -- '- README.md : une leçon\n- docs/design.md : une autre\n' > "$SANDBOX/proposals.md"
+    "$BIN_DIR/deliver-memory" proposals "$SANDBOX/proposals.md" > /dev/null
+    issues
+    sessions "$(memory_session m1 background idle "done")"
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri fini, session m1 arrêtée ; 2 propositions pour les conventions, à voir avec /deliver:memory" "compte rendu"
 }
 
 test_stalled_memory_tidy_is_stopped() {

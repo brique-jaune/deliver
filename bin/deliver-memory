@@ -12,9 +12,10 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 MAX_NOTES=30
 MAX_SUMMARY=150
 MAX_NOTE_BYTES=1500
+MAX_PROPOSALS_BYTES=4000
 
 usage() {
-    echo "usage : deliver-memory path | index | show <nom>... | write <nom> <fichier> | remove <nom>... | due | tidied" >&2
+    echo "usage : deliver-memory path | index | show <nom>... | write <nom> <fichier> | remove <nom>... | proposals [<fichier> | --count] | due | tidied" >&2
     exit 1
 }
 
@@ -118,6 +119,35 @@ show_notes() {
     return "$status"
 }
 
+# What the tidy proposes to move into the repository's conventions, one "- "
+# line per proposal: kept apart from the index, so no delivery loads it.
+count_proposals() {
+    if [ -r "$dir/proposals.md" ]; then
+        grep -c '^- ' "$dir/proposals.md" || true
+    else
+        echo 0
+    fi
+}
+
+write_proposals() {
+    local file="$1" bytes count
+    [ -r "$file" ] || { echo "fichier illisible : $file" >&2; exit 1; }
+    bytes=$(wc -c < "$file")
+    if [ "$bytes" -gt "$MAX_PROPOSALS_BYTES" ]; then
+        echo "propositions trop longues : $bytes octets, $MAX_PROPOSALS_BYTES au plus" >&2
+        exit 1
+    fi
+    lock
+    cp "$file" "$dir/.proposals.tmp"
+    mv "$dir/.proposals.tmp" "$dir/proposals.md"
+    count=$(count_proposals)
+    if [ "$count" -eq 1 ]; then
+        echo "1 proposition pour les conventions"
+    else
+        echo "$count propositions pour les conventions"
+    fi
+}
+
 due() {
     local days stamp=0
     load_config || exit 2
@@ -154,6 +184,14 @@ case "$command" in
     remove)
         [ "$#" -ge 1 ] || usage
         remove_notes "$@"
+        ;;
+    proposals)
+        case "$#:${1:-}" in
+            0:) [ ! -r "$dir/proposals.md" ] || cat "$dir/proposals.md" ;;
+            1:--count) count_proposals ;;
+            1:*) write_proposals "$1" ;;
+            *) usage ;;
+        esac
         ;;
     due)
         [ "$#" -eq 0 ] || usage

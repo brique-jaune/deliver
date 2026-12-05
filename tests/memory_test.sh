@@ -125,4 +125,23 @@ test_tidy_is_due_after_the_configured_days() {
     assert_eq "1" "$?" "plafond de dix jours"
 }
 
+test_proposals_are_kept_apart_from_the_index() {
+    local output
+    write_note lesson "Leçon" > /dev/null
+    printf -- '- README.md : la base de test se remet à zéro par make seed (note seed-command)\n' > "$SANDBOX/proposals.md"
+    output=$("$MEMORY" proposals "$SANDBOX/proposals.md")
+    assert_eq "0" "$?" "écriture"
+    assert_contains "$output" "1 proposition" "compte rendu"
+    assert_contains "$("$MEMORY" proposals)" "README.md : la base de test" "relecture"
+    assert_not_contains "$("$MEMORY" index)" "README.md" "hors de l'index chargé à chaque livraison"
+    assert_eq "1" "$("$MEMORY" proposals --count)" "compte"
+    : > "$SANDBOX/proposals.md"
+    "$MEMORY" proposals "$SANDBOX/proposals.md" > /dev/null
+    assert_eq "" "$("$MEMORY" proposals)" "propositions vidées"
+    assert_eq "0" "$("$MEMORY" proposals --count)" "compte nul"
+    head -c 4001 /dev/zero | tr '\0' x > "$SANDBOX/proposals.md"
+    output=$("$MEMORY" proposals "$SANDBOX/proposals.md" 2>&1)
+    assert_eq "1" "$?" "propositions trop longues"
+}
+
 run_tests
