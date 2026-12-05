@@ -192,6 +192,12 @@ if ! wait_lock "$wait"; then
     echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
     failed=1
     complete=0
+elif [ -n "$issues" ] && ! issues=$(project_issues); then
+    # The columns may have changed during the wait: decide on fresh ones only.
+    echo "seconde lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les colonnes ne sont plus sûres. Relance deliver-stop."
+    issues=""
+    failed=1
+    complete=0
 fi
 if sessions=$(sessions_json); then
     sweep "$sessions"
@@ -210,7 +216,7 @@ if [ -n "$issues" ]; then
         [[ "$owned" == *" $number "* ]] && continue
         [ -d "${worktrees_prefix}$number" ] || continue
         if [ "$complete" -eq 0 ]; then
-            echo "#$number : sans session vue, laissée en « $STATUS_IN_PROGRESS » faute d'une liste sûre des sessions : relance deliver-stop, sinon la levée de la pause la relancera seule"
+            echo "#$number : sans session vue, laissée en « $STATUS_IN_PROGRESS » faute d'une liste sûre des sessions : relance deliver-stop, ou passe-la toi-même en « $STATUS_NEEDS_HUMAN » avant de lever la pause, qui la relancerait seule"
             continue
         fi
         hand_back "$number" "#$number : sans session" 1 1
@@ -225,6 +231,7 @@ if [ -n "$worktrees" ]; then
     if ! prs=$(gh pr list --state open --limit 200 --json number,headRefName 9>&-) || ! jq -e 'type == "array"' <<< "$prs" > /dev/null 2>&1; then
         prs='[]'
         prs_ok=0
+        failed=1
     fi
 fi
 while read -r worktree; do

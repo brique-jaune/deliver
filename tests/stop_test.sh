@@ -15,6 +15,7 @@ issues() {
     done
     stub_repo
     stub_output gh.api-graphql "$(items_page "${nodes[@]}")"
+    stub_output gh.pr-list '[]'
 }
 
 # session <id> <cwd> <name> <kind> <status> <state>
@@ -187,12 +188,14 @@ test_stop_lists_what_stays_in_place() {
 }
 
 test_unreadable_prs_are_said() {
-    local output
+    local output code
     add_worktree deliver-68 > /dev/null
     issues "68:In progress"
     sessions
     stub_exit gh.pr-list 1
-    output=$("$STOP")
+    code=0
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "en place : deliver-68, branche worktree-deliver-68" "worktree"
     assert_contains "$output" "PR ouvertes non lues" "PR non lues"
 }
@@ -277,19 +280,49 @@ test_unfinished_sweep_hands_back_no_delivery_without_session() {
     assert_not_contains "$(stub_log)" "gh project item-edit" "colonne gardée"
     assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
     assert_contains "$output" "#68 : sans session vue, laissée en « In progress » faute d'une liste sûre des sessions" "compte rendu"
+    assert_contains "$output" "passe-la toi-même en « Needs human »" "issue de secours"
 }
 
 test_unfinished_sweep_says_nothing_without_such_delivery() {
-    local worktree output
+    local worktree output code=0
     worktree=$(add_worktree deliver-68)
     issues "68:In progress" "69:In progress"
     sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
     exec 8> "$SANDBOX/main/.git/auto-deliver.lock"
     flock -n 8
-    output=$(AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&-) || true
+    output=$(AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&-) || code=$?
     exec 8>&-
+    assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "session rendue"
     assert_not_contains "$output" "sans session" "aucune livraison sans session annoncée"
+    assert_not_contains "$(stub_log)" "gh issue view 69" "69 non touchée"
+    assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur 69"
+}
+
+test_columns_are_read_again_after_the_wait() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In progress")")"
+    stub_output gh.api-graphql.2 "$(items_page "$(item_node 68 "In review")")"
+    sessions
+    output=$("$STOP")
+    assert_not_contains "$(stub_log)" "gh issue comment 68" "colonne fraîche : rien à rendre"
+    assert_not_contains "$output" "#68" "68 non touchée"
+}
+
+test_failed_second_board_read_hands_back_nothing() {
+    local output code=0
+    add_worktree deliver-68 > /dev/null
+    stub_repo
+    stub_output gh.api-graphql.1 "$(items_page "$(item_node 68 "In progress")")"
+    stub_exit gh.api-graphql.2 1
+    sessions
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "seconde lecture du projet 7 de acme en échec" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "aucune colonne changée"
 }
 
 test_failed_second_read_hands_back_no_delivery_without_session() {
