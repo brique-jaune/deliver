@@ -16,6 +16,15 @@ DELIVER_DEFAULTS='
 | .branchPrefixes //= ["feat", "fix", "chore", "docs", "refactor"]
 | .language //= "fr"'
 
+# The validation takes 7.0 or 1e1 for an integer, and jq prints a number as it
+# was written: every integer setting is read back as a plain integer, which the
+# shell can compare.
+DELIVER_INTEGERS='
+.board.number |= floor
+| .loop.maxParallel |= floor
+| .loop.stallMinutes |= floor
+| .memory.tidyDays |= floor'
+
 DELIVER_RULES='
 def at(f): try f catch null;
 def filled: type == "string" and length > 0;
@@ -137,9 +146,9 @@ load_config() {
     DELIVER_LOCAL_CONFIG_FILE=""
     if [ -f "$local_file" ]; then
         DELIVER_LOCAL_CONFIG_FILE=$local_file
-        DELIVER_CONFIG_JSON=$(jq -c -s ".[0] * {loop: (.[1].loop // {})} | $DELIVER_DEFAULTS" "$file" "$local_file")
+        DELIVER_CONFIG_JSON=$(jq -c -s ".[0] * {loop: (.[1].loop // {})} | $DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file" "$local_file")
     else
-        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS" "$file")
+        DELIVER_CONFIG_JSON=$(jq -c "$DELIVER_DEFAULTS | $DELIVER_INTEGERS" "$file")
     fi
     BOARD_OWNER=$(config_get .board.owner)
     BOARD_NUMBER=$(config_get .board.number)

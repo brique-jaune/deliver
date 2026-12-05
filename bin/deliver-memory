@@ -153,17 +153,29 @@ write_proposals() {
 }
 
 due() {
-    local days stamp=0
+    local days now stamp=0
     load_config || exit 2
-    # floor writes 7.0 or 1e1, which the configuration accepts, as a plain integer.
-    days=$(config_get '.memory.tidyDays | floor')
+    days=$(config_get .memory.tidyDays)
     [ -d "$dir" ] && [ -n "$(notes)" ] || return 1
+    now=$(date +%s)
+    # A stamp that cannot be read (not digits, too long, in the future) counts
+    # as no tidy at all: the tidy is due rather than held back for ever.
     if [ -r "$dir/.tidied" ]; then
-        stamp=$(cat "$dir/.tidied")
-        case "$stamp" in '' | *[!0-9]*) stamp=0 ;; esac
+        stamp=$(head -n 1 "$dir/.tidied")
+        case "$stamp" in
+            '' | *[!0-9]*) stamp=0 ;;
+            *)
+                if [ "${#stamp}" -gt 18 ]; then
+                    stamp=0
+                else
+                    stamp=$((10#$stamp))
+                fi
+                ;;
+        esac
+        [ "$stamp" -le "$now" ] || stamp=0
     fi
-    # Whole days since the last tidy, so that a huge tidyDays cannot overflow.
-    [ $((($(date +%s) - stamp) / 86400)) -ge "$days" ]
+    # Whole days since the last tidy, compared with tidyDays (at most 3650).
+    [ $(((now - stamp) / 86400)) -ge "$days" ]
 }
 
 [ "$#" -ge 1 ] || usage

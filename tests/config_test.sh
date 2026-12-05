@@ -101,6 +101,22 @@ test_unreadable_json_points_to_setup() {
     done
 }
 
+test_integers_are_read_as_plain_integers() {
+    local output
+    printf '%s\n' "$(jq -c 'del(.board.number, .loop, .memory)' "$CONFIG" | sed 's/^{/{"loop":{"maxParallel":2.0,"stallMinutes":45e0},"memory":{"tidyDays":1e1},/; s/"board":{/"board":{"number":7.0,/')" > "$CONFIG"
+    "$CONFIG_BIN" check > /dev/null
+    assert_eq "0" "$?" "écritures acceptées"
+    assert_eq "7" "$("$CONFIG_BIN" get .board.number)" "board.number"
+    assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "maxParallel"
+    assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
+    assert_eq "10" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
+    printf '%s\n' '{"loop": {"maxParallel": 3.0}}' > "$SANDBOX/main/.claude/deliver.local.json"
+    assert_eq "3" "$("$CONFIG_BIN" get .loop.maxParallel)" "réglage local"
+    output=$("$CONFIG_BIN" show)
+    assert_contains "$output" "memory.tidyDays = 10 (dépôt)" "affichage"
+    assert_contains "$output" "loop.maxParallel = 3 (local)" "affichage local"
+}
+
 test_defaults_fill_missing_keys() {
     assert_eq "Status" "$("$CONFIG_BIN" get .board.statusField)" "statusField"
     assert_eq "5m" "$("$CONFIG_BIN" get .loop.interval)" "interval"

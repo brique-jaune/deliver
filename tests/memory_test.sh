@@ -127,12 +127,19 @@ test_tidy_is_due_after_the_configured_days() {
     "$MEMORY" tidied
     "$MEMORY" due
     assert_eq "1" "$?" "1e1 : pas dû juste après le tri"
+    echo $(($(date +%s) - 8 * 86400)) > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "1" "$?" "1e1 lu comme dix : pas dû après huit jours"
     echo $(($(date +%s) - 11 * 86400)) > "$(memory_dir)/.tidied"
     "$MEMORY" due
     assert_eq "0" "$?" "1e1 : dû après onze jours"
     printf '%s\n' "$(jq -c 'del(.memory)' "$CONFIG" | sed 's/^{/{"memory":{"tidyDays":7.0},/')" > "$CONFIG"
+    echo $(($(date +%s) - 6 * 86400)) > "$(memory_dir)/.tidied"
     "$MEMORY" due
-    assert_eq "0" "$?" "7.0 : dû après onze jours"
+    assert_eq "1" "$?" "7.0 : pas dû après six jours"
+    echo $(($(date +%s) - 8 * 86400)) > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "7.0 lu comme sept : dû après huit jours"
     config_set '.memory.tidyDays = 3650'
     "$MEMORY" tidied
     "$MEMORY" due
@@ -143,6 +150,25 @@ test_tidy_is_due_after_the_configured_days() {
     config_set '.memory.tidyDays = 0'
     "$MEMORY" due 2> /dev/null
     assert_eq "2" "$?" "configuration invalide : erreur, pas « rien à trier »"
+}
+
+test_odd_tidy_stamps_make_the_tidy_due() {
+    write_note lesson "Leçon" > /dev/null
+    printf '%s\n' "$(printf '%010d' $(($(date +%s) - 86400)))" > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "1" "$?" "zéros en tête lus en base dix"
+    echo 0089 > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "0089 : très ancien, dû"
+    echo 99999999999999999999 > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "tampon trop long : dû"
+    echo $(($(date +%s) + 30 * 86400)) > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "tampon dans le futur : dû"
+    echo abc > "$(memory_dir)/.tidied"
+    "$MEMORY" due
+    assert_eq "0" "$?" "tampon illisible : dû"
 }
 
 test_outside_a_repository_fails_instead_of_guessing() {
