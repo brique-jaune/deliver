@@ -87,9 +87,38 @@ session_id_of() {
     sed -n 's/^backgrounded · \([^ ]*\) ·.*/\1/p' <<< "$1" | tail -n 1
 }
 
+# The delivery sessions' own settings (key session of .claude/deliver.local.json),
+# written to a private file passed by --settings (see write_session_settings).
+# Prepared once per pass, before the first session is launched or stopped; a
+# token that cannot be read stops the pass.
+session_options=()
+session_prepared=0
+prepare_session() {
+    local file error
+    [ "$session_prepared" -eq 0 ] || return 0
+    session_prepared=1
+    file=$(session_settings_path 9>&-)
+    if [ "$(config_get 'has("session")')" != "true" ]; then
+        # A file left from an earlier setting still holds a token.
+        [ "$dry_run" -eq 1 ] || rm -f "$file"
+        return 0
+    fi
+    session_options=(--settings "$file")
+    [ "$dry_run" -eq 0 ] || return 0
+    if ! error=$(missing_sandbox_tool); then
+        echo "${prefix}passage arrêté : bac à sable indisponible ($error absent)" >&2
+        exit 1
+    fi
+    if ! error=$(write_session_settings "$file" 9>&-); then
+        echo "${prefix}passage arrêté : $error" >&2
+        exit 1
+    fi
+}
+
 launch() {
     local number="$1" worktree="$2" session_id="${3:-}" output
-    local options=(-n "deliver #$number" --permission-mode auto --remote-control "deliver #$number" "/deliver:manual --auto #$number")
+    prepare_session
+    local options=(${session_options[@]+"${session_options[@]}"} -n "deliver #$number" --permission-mode auto --remote-control "deliver #$number" "/deliver:manual --auto #$number")
     if [ -n "$session_id" ] && [ -d "$worktree" ]; then
         if ! output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg --resume "$session_id" "${options[@]}"); then
             report "#$number : reprise de la session $session_id en échec"
@@ -194,7 +223,7 @@ else
     if [ "$due_status" -eq 0 ]; then
         if [ "$active" -ge "$max" ]; then
             report "mémoire : tri en attente (plafond)"
-        elif output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg -n "$memory_name" --permission-mode auto --remote-control "$memory_name" "/deliver:memory --auto"); then
+        elif prepare_session && output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg ${session_options[@]+"${session_options[@]}"} -n "$memory_name" --permission-mode auto --remote-control "$memory_name" "/deliver:memory --auto"); then
             act "$DELIVER_BIN/deliver-memory" tidied
             report "mémoire : tri lancé$(session_suffix "$(session_id_of "$output")")"
             active=$((active + 1))
@@ -223,6 +252,7 @@ for number in $(jq -r '.[]' <<< "$watched" | sort -n); do
         continue
     fi
     if [ -n "$current" ] && waiting_for_resume "$current" "$status"; then
+        prepare_session
         stop_session "$(jq -r .id <<< "$current")" || continue
         launch "$number" "$worktree" "$(jq -r '.sessionId // ""' <<< "$current")" || continue
         change_status "$number" "$STATUS_IN_PROGRESS"
@@ -283,6 +313,7 @@ for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status ==
         report "#$number en revue : $reason, retouche en attente (plafond)"
         continue
     fi
+    prepare_session
     report "#$number en revue : $reason, retouche lancée"
     launch "$number" "$worktree" || continue
     change_status "$number" "$STATUS_IN_PROGRESS"
