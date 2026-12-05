@@ -168,12 +168,43 @@ delivery_worktrees() {
     done
 }
 
+# Whether a session's directory belongs to this repository: inside the main
+# repository or any of its worktrees, wherever they are and through any symbolic
+# link, but not inside another repository nested under it. A directory that no
+# longer exists (removed worktree) belongs to it when it lies under the main
+# repository. A session without a directory belongs to none.
+session_in_repository() {
+    local cwd="$1" root="$2" common="$3" own
+    [ -n "$cwd" ] || return 1
+    if [ -d "$cwd" ]; then
+        own=$(git -C "$cwd" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || return 1
+        [ "$own" = "$common" ]
+        return
+    fi
+    case "$(realpath -m "$cwd")/" in
+        "$root"/*) return 0 ;;
+    esac
+    return 1
+}
+
+# The sessions of this repository only, with their directory resolved:
+# `claude agents` lists every session of the machine, and another repository's
+# `deliver #N` sessions must never be matched, counted or stopped here.
 sessions_json() {
-    local output
+    local output root common session cwd matched=()
     output=$(claude agents --json 9>&-) || return 1
     [ -n "$output" ] || output='[]'
     jq -e 'type == "array"' <<< "$output" > /dev/null 2>&1 || return 1
-    jq -c '[.[] | select(type == "object") | .cwd = (.cwd // "") | .name = (.name // "") | .kind = (.kind // "") | .state = (.state // "") | .status = (.status // "")]' <<< "$output"
+    output=$(jq -c '.[] | select(type == "object") | .cwd = (.cwd // "" | if type == "string" then . else "" end) | .name = (.name // "") | .kind = (.kind // "") | .state = (.state // "") | .status = (.status // "")' <<< "$output")
+    root=$(main_root) || return 1
+    common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 9>&-) || return 1
+    while IFS= read -r session; do
+        [ -n "$session" ] || continue
+        cwd=$(jq -r .cwd <<< "$session")
+        session_in_repository "$cwd" "$root" "$common" || continue
+        matched+=("$(jq -c --arg cwd "$(realpath -m "$cwd")" '.cwd = $cwd' <<< "$session")")
+    done <<< "$output"
+    printf '%s\n' ${matched[@]+"${matched[@]}"} | jq -c -s .
 }
 
 session_for() {

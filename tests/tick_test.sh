@@ -656,6 +656,106 @@ test_session_matched_by_name() {
     assert_contains "$output" "#68 en cours" "compte rendu"
 }
 
+# named_session <id> <cwd> <name> <kind> <status> <state>
+named_session() {
+    printf '{"pid":1,"id":"%s","cwd":"%s","kind":"%s","name":"%s","sessionId":"%s-full","status":"%s","state":"%s"}' "$1" "$2" "$4" "$3" "$1" "$5" "$6"
+}
+
+test_session_matched_by_name_in_a_subdirectory_of_the_repo() {
+    local output
+    mkdir -p "$SANDBOX/main/src"
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/main/src" "deliver #68" interactive idle "")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    assert_contains "$output" "#68 en cours" "compte rendu"
+}
+
+test_same_name_in_another_repo_does_not_block_the_issue() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/other" "deliver #68" background busy working)" \
+        "$(named_session a2 "$SANDBOX/main-other" "deliver #68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "#68 lancée" "lancée"
+    assert_not_contains "$output" "#68 en cours" "pas vue en cours"
+}
+
+test_paused_session_of_another_repo_is_not_stopped() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/other/.claude/worktrees/deliver-5" "deliver #5" background idle "done")" \
+        "$(named_session a2 "$SANDBOX/other" "deliver #6" background idle "done")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
+    assert_contains "$output" "#68 lancée" "lancée"
+}
+
+test_sessions_of_another_repo_do_not_count_toward_ceiling() {
+    local output
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/other/.claude/worktrees/deliver-1" "deliver #1" background busy working)" \
+        "$(named_session a2 "$SANDBOX/other" "deliver #2" background busy working)"
+    output=$(AUTO_DELIVER_MAX=1 "$TICK")
+    assert_contains "$output" "#68 lancée" "place libre"
+}
+
+test_paused_session_is_resumed_despite_same_number_in_another_repo() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues 68
+    stub_output claude "backgrounded · b2 · deliver #68"
+    sessions "$(named_session a2 "$SANDBOX/other/.claude/worktrees/deliver-68" "deliver #68" background idle "done")" \
+        "$(named_session a1 "$worktree" "deliver #68" background idle "done")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude stop a2" "session de l'autre dépôt gardée"
+    assert_contains "$(stub_log)" "claude stop a1" "arrêt de la session en pause"
+    assert_contains "$(stub_log)" "claude --bg --resume a1-full -n deliver #68" "reprise de la bonne conversation"
+    assert_contains "$output" "#68 reprise (session b2)" "compte rendu"
+}
+
+test_session_seen_through_a_symlink_belongs_to_the_repo() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    ln -s "$SANDBOX/main" "$SANDBOX/link"
+    issues "68:In progress"
+    sessions "$(session a1 "$SANDBOX/link/.claude/worktrees/deliver-68" background busy working)"
+    transcript_aged a1 2
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune seconde session"
+    assert_contains "$output" "#68 en cours (session a1)" "compte rendu"
+}
+
+test_session_in_a_worktree_outside_the_repo_root_belongs_to_the_repo() {
+    local output
+    git -C "$SANDBOX/main" worktree add -q -b manual-68 "$SANDBOX/app-68" main
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/app-68" "deliver #68" interactive busy "")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun doublon"
+    assert_contains "$output" "#68 en cours" "compte rendu"
+}
+
+test_session_of_a_repo_nested_in_the_root_is_ignored() {
+    local output
+    git init -q -b main "$SANDBOX/main/vendor/lib"
+    issues 68
+    sessions "$(named_session a1 "$SANDBOX/main/vendor/lib" "deliver #5" background idle "done")" \
+        "$(named_session a2 "$SANDBOX/main/vendor/lib" "deliver #68" background busy working)"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
+    assert_contains "$output" "#68 lancée" "lancée"
+}
+
+test_session_without_directory_belongs_to_no_repo() {
+    local output
+    issues 68
+    sessions "{\"pid\":1,\"id\":\"a1\",\"kind\":\"background\",\"name\":\"deliver #68\",\"sessionId\":\"a1-full\",\"status\":\"idle\",\"state\":\"done\"}"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude stop" "aucun arrêt"
+    assert_contains "$output" "#68 lancée" "lancée"
+}
+
 test_open_delivery_worktree_is_not_cleaned() {
     local worktree
     worktree=$(add_worktree deliver-68)
