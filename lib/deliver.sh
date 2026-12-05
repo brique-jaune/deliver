@@ -9,7 +9,7 @@ SCOPE_HINT="réseau, authentification ou scope project manquant : gh auth refres
 DELIVER_DEFAULTS='
 .board = ((.board // {}) | if type == "object" then .statusField //= "Status" else . end)
 | .loop = ((.loop // {}) | if type == "object" then (.interval //= "5m" | .maxParallel //= 2 | .stallMinutes //= 45) else . end)
-| .memory = ((.memory // {}) | if type == "object" then .tidyDays //= 7 else . end)
+| .memory = ((if .memory == null then {} else .memory end) | if type == "object" and .tidyDays == null then .tidyDays = 7 else . end)
 | .commands //= {}
 | .conventions //= []
 | .taskWorktreeLinks //= []
