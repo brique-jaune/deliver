@@ -23,7 +23,7 @@ test_valid_config_passes() {
 }
 
 test_full_config_passes() {
-    config_set '.board.statusField = "Étape" | .loop = {interval: "1h", maxParallel: 3, stallMinutes: 30} | .memory = {tidyDays: 14} | .commands += {worktreeSetup: "make setup", resume: "make start", stop: "make stop", e2e: "make e2e", testUrls: "echo url", reviewUrl: "echo url", custom: "echo"} | .conventions = ["AGENTS.md", "docs/"] | .taskWorktreeLinks = ["node_modules"] | .branchPrefixes = ["feat", "fix"] | .language = "fr"'
+    config_set '.board.statusField = "Étape" | .loop = {stallMinutes: 30} | .memory = {tidyDays: 14} | .commands += {worktreeSetup: "make setup", resume: "make start", stop: "make stop", e2e: "make e2e", testUrls: "echo url", reviewUrl: "echo url", custom: "echo"} | .conventions = ["AGENTS.md", "docs/"] | .taskWorktreeLinks = ["node_modules"] | .branchPrefixes = ["feat", "fix"] | .language = "fr"'
     "$CONFIG_BIN" check > /dev/null 2>&1
     assert_eq "0" "$?" "code de sortie"
 }
@@ -41,9 +41,7 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.statuses.needsHuman = 3' "statuses.needsHuman"
     assert_invalid 'del(.statuses)' "statuses.done"
     assert_invalid '.statuses.inReview = "Ready"' "statuses : les cinq colonnes doivent être distinctes"
-    assert_invalid '.loop.interval = "5 minutes"' "loop.interval"
-    assert_invalid '.loop.interval = "m5"' "loop.interval"
-    assert_invalid '.loop.maxParallel = 0' "loop.maxParallel"
+    assert_invalid '.loop = 3' "loop : objet attendu"
     assert_invalid '.loop.stallMinutes = -1' "loop.stallMinutes"
     assert_invalid '.loop.stallMinutes = "45"' "loop.stallMinutes"
     assert_invalid '.memory = 7' "memory : objet attendu"
@@ -71,11 +69,11 @@ test_each_invalid_value_is_reported() {
 
 test_every_error_has_its_own_line() {
     local output
-    config_set '.board.owner = "" | .loop.maxParallel = 0 | del(.commands.verify)'
+    config_set '.board.owner = "" | .loop.stallMinutes = 0 | del(.commands.verify)'
     output=$("$CONFIG_BIN" check 2>&1)
     assert_eq "4" "$(wc -l <<< "$output" | tr -d ' ')" "trois erreurs et le renvoi"
     assert_contains "$(sed -n 1p <<< "$output")" "board.owner" "première"
-    assert_contains "$(sed -n 2p <<< "$output")" "loop.maxParallel" "deuxième"
+    assert_contains "$(sed -n 2p <<< "$output")" "loop.stallMinutes" "deuxième"
     assert_contains "$(sed -n 3p <<< "$output")" "commands.verify" "troisième"
 }
 
@@ -108,11 +106,10 @@ test_unreadable_json_points_to_setup() {
 
 test_integers_are_read_as_plain_integers() {
     local output
-    printf '%s\n' "$(jq -c 'del(.board.number, .loop, .memory)' "$CONFIG" | sed 's/^{/{"loop":{"maxParallel":2.0,"stallMinutes":45e0},"memory":{"tidyDays":1e1},/; s/"board":{/"board":{"number":7.0,/')" > "$CONFIG"
+    printf '%s\n' "$(jq -c 'del(.board.number, .loop, .memory)' "$CONFIG" | sed 's/^{/{"loop":{"stallMinutes":45e0},"memory":{"tidyDays":1e1},/; s/"board":{/"board":{"number":7.0,/')" > "$CONFIG"
     "$CONFIG_BIN" check > /dev/null
     assert_eq "0" "$?" "écritures acceptées"
     assert_eq "7" "$("$CONFIG_BIN" get .board.number)" "board.number"
-    assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "maxParallel"
     assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
     assert_eq "10" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
     printf '%s\n' '{"loop": {"maxParallel": 3.0}}' > "$SANDBOX/main/.claude/deliver.local.json"
@@ -123,16 +120,15 @@ test_integers_are_read_as_plain_integers() {
 }
 
 test_large_plain_integers_are_kept_as_written() {
-    printf '%s\n' "$(jq -c 'del(.board.number)' "$CONFIG" | sed 's/"board":{/"board":{"number":9007199254740993,/; s/^{/{"loop":{"maxParallel":10000000000000000},/')" > "$CONFIG"
+    printf '%s\n' "$(jq -c 'del(.board.number)' "$CONFIG" | sed 's/"board":{/"board":{"number":9007199254740993,/')" > "$CONFIG"
+    write_local '{"loop": {"maxParallel": 10000000000000000}}'
     assert_eq "9007199254740993" "$("$CONFIG_BIN" get .board.number)" "board.number exact"
     assert_eq "10000000000000000" "$("$CONFIG_BIN" get .loop.maxParallel)" "pas de notation exponentielle"
 }
 
 test_defaults_fill_missing_keys() {
     assert_eq "Status" "$("$CONFIG_BIN" get .board.statusField)" "statusField"
-    assert_eq "5m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
-    assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "maxParallel"
-    assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
+    assert_eq '{"stallMinutes":45}' "$("$CONFIG_BIN" get '.loop | tojson')" "loop sans rythme ni plafond"
     assert_eq "7" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
     assert_eq "fr" "$("$CONFIG_BIN" get .language)" "language"
     assert_eq "[]" "$("$CONFIG_BIN" get '.conventions | tojson')" "conventions"
@@ -153,9 +149,9 @@ test_percent_in_column_names_is_accepted() {
 }
 
 test_partial_loop_keeps_other_defaults() {
-    config_set '.loop = {maxParallel: 4}'
+    config_set '.loop = {}'
+    write_local '{"loop": {"maxParallel": 4}}'
     assert_eq "4" "$("$CONFIG_BIN" get .loop.maxParallel)" "valeur donnée"
-    assert_eq "5m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
     assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
 }
 
@@ -212,18 +208,60 @@ assert_local_invalid() {
 }
 
 test_local_file_overrides_the_loop() {
-    config_set '.loop = {interval: "10m", maxParallel: 3, stallMinutes: 30}'
+    config_set '.loop = {stallMinutes: 30}'
+    write_local '{"loop": {"stallMinutes": 90}}'
+    assert_eq "90" "$("$CONFIG_BIN" get .loop.stallMinutes)" "valeur locale"
     write_local '{"loop": {"maxParallel": 5}}'
-    assert_eq "5" "$("$CONFIG_BIN" get .loop.maxParallel)" "valeur locale"
-    assert_eq "10m" "$("$CONFIG_BIN" get .loop.interval)" "valeur partagée"
-    assert_eq "30" "$("$CONFIG_BIN" get .loop.stallMinutes)" "autre valeur partagée"
+    assert_eq "5" "$("$CONFIG_BIN" get .loop.maxParallel)" "plafond du dépôt"
+    assert_eq "30" "$("$CONFIG_BIN" get .loop.stallMinutes)" "valeur partagée"
 }
 
 test_local_file_overrides_the_defaults() {
-    write_local '{"loop": {"interval": "2m", "stallMinutes": 90}}'
-    assert_eq "2m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
+    write_local '{"loop": {"stallMinutes": 90}}'
     assert_eq "90" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
-    assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "défaut"
+    assert_eq "false" "$("$CONFIG_BIN" get '.loop | has("maxParallel")')" "plafond du dépôt absent s'il n'est pas réglé"
+}
+
+test_machine_keys_of_the_shared_file_are_ignored_with_a_warning() {
+    local output errors
+    config_set '.loop = {interval: "5 minutes", maxParallel: 0, stallMinutes: 30}'
+    output=$("$CONFIG_BIN" check 2> "$SANDBOX/errors")
+    assert_eq "0" "$?" "pas une erreur"
+    errors=$(cat "$SANDBOX/errors")
+    assert_contains "$output" "configuration valide : $CONFIG" "compte rendu"
+    assert_not_contains "$output" "avertissement" "sortie standard"
+    assert_eq "2" "$(grep -c '^avertissement : ' <<< "$errors")" "un avertissement par clé"
+    assert_contains "$errors" "avertissement : loop.interval ignoré ($CONFIG)" "rythme"
+    assert_contains "$errors" "avertissement : loop.maxParallel ignoré ($CONFIG)" "plafond"
+    assert_contains "$errors" "Retire la clé, et règle-le dans $SANDBOX/config/deliver/config.json par /deliver:setup" "quoi faire"
+    assert_contains "$errors" "un plafond propre au dépôt se règle dans .claude/deliver.local.json" "plafond du dépôt"
+    assert_eq '{"stallMinutes":30}' "$("$CONFIG_BIN" get '.loop | tojson')" "valeurs ignorées"
+    assert_eq "acme" "$("$CONFIG_BIN" get .board.owner 2>&1)" "get sans avertissement"
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_eq "0" "$?" "show"
+    assert_contains "$output" "avertissement : loop.interval ignoré" "avertissement de show"
+    assert_eq "0" "$(grep -c '^loop\.\(interval\|maxParallel\) ' <<< "$output")" "absentes de show"
+}
+
+test_valid_config_has_no_warning() {
+    write_local '{"loop": {"maxParallel": 3, "stallMinutes": 10}}'
+    "$CONFIG_BIN" check > /dev/null 2> "$SANDBOX/errors"
+    assert_eq "" "$(cat "$SANDBOX/errors")" "check"
+    "$CONFIG_BIN" show > /dev/null 2> "$SANDBOX/errors"
+    assert_eq "" "$(cat "$SANDBOX/errors")" "show"
+}
+
+test_local_interval_is_ignored_with_a_warning() {
+    local output errors
+    write_local '{"loop": {"interval": "5 minutes", "maxParallel": 3}}'
+    output=$("$CONFIG_BIN" check 2> "$SANDBOX/errors")
+    assert_eq "0" "$?" "pas une erreur"
+    errors=$(cat "$SANDBOX/errors")
+    assert_contains "$output" "configuration valide" "compte rendu"
+    assert_contains "$errors" "avertissement : loop.interval ignoré ($SANDBOX/main/.claude/deliver.local.json) : le rythme de la boucle est celui de la machine" "avertissement"
+    assert_eq "1" "$(grep -c '^avertissement : ' <<< "$errors")" "le plafond local n'est pas signalé"
+    assert_eq "null" "$("$CONFIG_BIN" get .loop.interval)" "valeur ignorée"
+    assert_eq "3" "$("$CONFIG_BIN" get .loop.maxParallel)" "plafond du dépôt"
 }
 
 test_check_names_the_local_file() {
@@ -239,7 +277,6 @@ test_check_names_the_local_file() {
 
 test_each_invalid_local_value_is_reported() {
     assert_local_invalid '{"loop": {"maxParallel": 0}}' "loop.maxParallel : entier positif attendu"
-    assert_local_invalid '{"loop": {"interval": "5 minutes"}}' "loop.interval"
     assert_local_invalid '{"loop": {"stallMinutes": "45"}}' "loop.stallMinutes"
     assert_local_invalid '{"loop": {"parallel": 3}}' "loop.parallel : clé inconnue"
     assert_local_invalid '{"loop": 3}' "loop : objet attendu"
@@ -271,11 +308,11 @@ test_each_invalid_session_value_is_reported() {
 
 test_shared_file_is_validated_without_the_local_one() {
     local output
-    config_set '.loop.maxParallel = 0'
-    write_local '{"loop": {"maxParallel": 4}}'
+    config_set '.loop.stallMinutes = 0'
+    write_local '{"loop": {"stallMinutes": 4}}'
     output=$("$CONFIG_BIN" check 2>&1)
     assert_eq "1" "$?" "code de sortie"
-    assert_contains "$output" "loop.maxParallel" "erreur du fichier partagé"
+    assert_contains "$output" "loop.stallMinutes" "erreur du fichier partagé"
 }
 
 test_local_file_is_read_from_the_main_repository() {
@@ -294,7 +331,7 @@ test_environment_variable_imposes_the_local_file() {
 
 test_show_lists_files_and_effective_values_with_their_origin() {
     local output
-    config_set '.loop = {interval: "10m", maxParallel: 3} | .conventions = ["AGENTS.md", "docs/"]'
+    config_set '.loop = {stallMinutes: 30} | .conventions = ["AGENTS.md", "docs/"]'
     write_local '{"loop": {"maxParallel": 5}}'
     output=$("$CONFIG_BIN" show 2>&1)
     assert_eq "0" "$?" "code de sortie"
@@ -302,9 +339,11 @@ test_show_lists_files_and_effective_values_with_their_origin() {
     assert_contains "$output" "réglages locaux : $SANDBOX/main/.claude/deliver.local.json" "fichier local"
     assert_contains "$output" 'board.owner = "acme" (dépôt)' "valeur du dépôt"
     assert_contains "$output" 'board.statusField = "Status" (défaut)' "défaut"
-    assert_contains "$output" 'loop.interval = "10m" (dépôt)' "loop du dépôt"
-    assert_contains "$output" 'loop.maxParallel = 5 (local)' "surcharge locale"
-    assert_contains "$output" 'loop.stallMinutes = 45 (défaut)' "défaut de loop"
+    assert_contains "$output" "configuration de la machine : aucune ($SANDBOX/config/deliver/config.json absent)" "fichier de la machine"
+    assert_contains "$output" 'machine loop.interval = "5m" (défaut)' "rythme de la machine"
+    assert_contains "$output" 'machine loop.maxParallel = 2 (défaut)' "plafond de la machine"
+    assert_contains "$output" 'loop.stallMinutes = 30 (dépôt)' "loop du dépôt"
+    assert_contains "$output" $'\nloop.maxParallel = 5 (local)' "plafond du dépôt"
     assert_contains "$output" 'memory.tidyDays = 7 (défaut)' "défaut de memory"
     assert_contains "$output" 'conventions = ["AGENTS.md","docs/"] (dépôt)' "tableau"
     assert_contains "$output" 'commands.verify = "true" (dépôt)' "commande"
@@ -322,14 +361,16 @@ test_show_without_local_file_says_so() {
     local output
     output=$("$CONFIG_BIN" show 2>&1)
     assert_contains "$output" "réglages locaux : aucun ($SANDBOX/main/.claude/deliver.local.json absent)" "absence"
-    assert_contains "$output" 'loop.maxParallel = 2 (défaut)' "défaut"
+    assert_contains "$output" 'loop.stallMinutes = 45 (défaut)' "défaut"
+    assert_eq "0" "$(grep -c '^loop\.maxParallel' <<< "$output")" "plafond du dépôt absent s'il n'est pas réglé"
 }
 
 test_show_reports_environment_overrides() {
     local output
     write_local '{"loop": {"maxParallel": 5}}'
     output=$(AUTO_DELIVER_MAX=8 AUTO_DELIVER_STALL_MINUTES=10 "$CONFIG_BIN" show 2>&1)
-    assert_contains "$output" 'loop.maxParallel = 8 (AUTO_DELIVER_MAX)' "plafond imposé"
+    assert_contains "$output" 'machine loop.maxParallel = 8 (AUTO_DELIVER_MAX)' "plafond global imposé"
+    assert_contains "$output" $'\nloop.maxParallel = 5 (local)' "plafond du dépôt"
     assert_contains "$output" 'loop.stallMinutes = 10 (AUTO_DELIVER_STALL_MINUTES)' "délai imposé"
 }
 
@@ -342,11 +383,82 @@ test_show_refuses_an_invalid_config() {
     assert_eq "$HINT" "$(tail -n 1 <<< "$output")" "renvoi"
 }
 
+machine_file() {
+    mkdir -p "$SANDBOX/config/deliver"
+    printf '%s\n' "$1" > "$SANDBOX/config/deliver/config.json"
+}
+
+test_show_gives_the_machine_values_their_origin() {
+    local output
+    machine_file '{"loop": {"maxParallel": 3}}'
+    output=$("$CONFIG_BIN" show 2>&1)
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$output" "configuration de la machine : $SANDBOX/config/deliver/config.json" "fichier de la machine"
+    assert_contains "$output" 'machine loop.interval = "5m" (défaut)' "défaut"
+    assert_contains "$output" 'machine loop.maxParallel = 3 (machine)' "valeur de la machine"
+    assert_eq 'machine loop.interval' "$(grep '^machine ' <<< "$output" | head -n 1 | cut -d ' ' -f 1-2)" "rythme d'abord"
+    output=$(AUTO_DELIVER_MAX=6 "$CONFIG_BIN" show 2>&1)
+    assert_contains "$output" 'machine loop.maxParallel = 6 (AUTO_DELIVER_MAX)' "variable"
+}
+
+test_machine_prints_the_defaults_outside_any_repository() {
+    mkdir "$SANDBOX/elsewhere"
+    rm "$CONFIG"
+    assert_eq "5m" "$(cd "$SANDBOX/elsewhere" && env -u AUTO_DELIVER_ROOT "$CONFIG_BIN" machine .loop.interval)" "rythme"
+    assert_eq "2" "$(cd "$SANDBOX/elsewhere" && env -u AUTO_DELIVER_ROOT "$CONFIG_BIN" machine .loop.maxParallel)" "plafond"
+    assert_eq '{"loop":{"interval":"5m","maxParallel":2}}' "$("$CONFIG_BIN" machine | jq -c .)" "filtre par défaut"
+}
+
+test_machine_reads_its_file() {
+    machine_file '{"loop": {"interval": "1h", "maxParallel": 3.0}}'
+    assert_eq "1h" "$("$CONFIG_BIN" machine .loop.interval)" "rythme"
+    assert_eq "3" "$("$CONFIG_BIN" machine .loop.maxParallel)" "plafond relu en entier"
+    machine_file '{"loop": {"maxParallel": 4}}'
+    assert_eq "5m" "$("$CONFIG_BIN" machine .loop.interval)" "défaut à côté d'une valeur donnée"
+}
+
+test_machine_refuses_an_invalid_file() {
+    local content output
+    for content in '{"loop": {"interval": "5 minutes"}}' '{"loop": {"maxParallel": 0}}' '{"loop": {"stallMinutes": 3}}' '{"board": {}}' '{"loop": 3}' '[]' '{"loop":'; do
+        machine_file "$content"
+        output=$("$CONFIG_BIN" machine .loop.interval 2>&1)
+        assert_eq "1" "$?" "code de sortie pour $content"
+        assert_contains "$output" "$SANDBOX/config/deliver/config.json" "fichier nommé pour $content"
+        assert_eq "Lance /deliver:setup pour configurer la machine." "$(tail -n 1 <<< "$output")" "renvoi pour $content"
+        "$CONFIG_BIN" check > /dev/null 2>&1
+        assert_eq "1" "$?" "check pour $content"
+        "$CONFIG_BIN" show > /dev/null 2>&1
+        assert_eq "1" "$?" "show pour $content"
+    done
+    machine_file '{"loop": {"interval": "5 minutes"}}'
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_contains "$output" "loop.interval : durée au format de /loop attendue" "erreur de check"
+}
+
+test_check_names_the_machine_file() {
+    local output
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_not_contains "$output" "configuration de la machine" "sans fichier"
+    machine_file '{"loop": {"interval": "10m"}}'
+    output=$("$CONFIG_BIN" check 2>&1)
+    assert_eq "0" "$?" "code de sortie"
+    assert_contains "$output" "configuration de la machine : $SANDBOX/config/deliver/config.json" "fichier nommé"
+}
+
+test_path_gives_the_machine_file() {
+    assert_eq "$SANDBOX/config/deliver/config.json" "$("$CONFIG_BIN" path --machine)" "chemin"
+    assert_eq "/x/deliver/config.json" "$(XDG_CONFIG_HOME=/x "$CONFIG_BIN" path --machine)" "XDG_CONFIG_HOME"
+}
+
 test_unknown_subcommand_shows_usage() {
     local output
     output=$("$CONFIG_BIN" frobnicate 2>&1)
     assert_eq "1" "$?" "code de sortie"
-    assert_contains "$output" "usage" "usage"
+    assert_contains "$output" "machine [<filtre jq>]" "usage"
+    "$CONFIG_BIN" machine .a .b > /dev/null 2>&1
+    assert_eq "1" "$?" "trop d'arguments pour machine"
+    "$CONFIG_BIN" path --other > /dev/null 2>&1
+    assert_eq "1" "$?" "option inconnue de path"
 }
 
 run_tests

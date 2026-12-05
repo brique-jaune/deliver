@@ -4,68 +4,308 @@ set -euo pipefail
 # shellcheck source=lib/deliver.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
+# The worker of the machine: one pass over every repository it follows. The
+# board stays the truth: the inbox only says which issues to look at.
+
 dry_run=0
 if [ "${1:-}" = "--dry-run" ]; then
     dry_run=1
 fi
+prefix=""
+[ "$dry_run" -eq 1 ] && prefix="[essai] "
 
-# The emergency stop wins over everything, even an invalid configuration.
-exit_if_paused() {
-    local notice prefix=""
-    [ "$dry_run" -eq 1 ] && prefix="[essai] "
-    if notice=$(pause_notice); then
+# The global pause wins over everything, even an invalid configuration.
+exit_if_machine_paused() {
+    local notice
+    if notice=$(global_pause_notice); then
         echo "$prefix$notice"
         exit 0
     fi
 }
 
-exit_if_paused
-load_config || exit 1
-max=${AUTO_DELIVER_MAX:-$(config_get .loop.maxParallel)}
-stall_minutes=${AUTO_DELIVER_STALL_MINUTES:-$(config_get .loop.stallMinutes)}
-projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
-root=$(main_root)
-prefix=""
-[ "$dry_run" -eq 1 ] && prefix="[essai] "
+exit_if_machine_paused
 
-take_lock
+# One pass at a time on the machine: the lock is held by this process while a
+# copy of the worker runs without its descriptor, so that no session launched
+# by the pass inherits it.
+if [ -z "${DELIVER_WORKER_LOCKED:-}" ]; then
+    if [ "$dry_run" -eq 0 ]; then
+        register_here > /dev/null 9>&- || true
+    fi
+    lock=$(worker_lock_file)
+    mkdir -p "$(dirname "$lock")"
+    exec 9> "$lock"
+    if ! flock -n 9; then
+        echo "${prefix}passage déjà en cours"
+        exit 0
+    fi
+    status=0
+    DELIVER_WORKER_LOCKED=1 "$(readlink -f "${BASH_SOURCE[0]}")" "$@" 9>&- || status=$?
+    exit "$status"
+fi
+unset DELIVER_WORKER_LOCKED AUTO_DELIVER_LOCK_HELD
+exec 9>&-
+
+exit_if_machine_paused
+
+if ! load_machine_config; then
+    echo "passage annulé : configuration de la machine invalide ($(machine_config_path)), à corriger par /deliver:setup ou à la main." >&2
+    exit 1
+fi
+global_max=${AUTO_DELIVER_MAX:-$(machine_get .loop.maxParallel)}
+if ! [[ "$global_max" =~ ^[0-9]+$ ]] || [ "$((10#$global_max))" -lt 1 ]; then
+    echo "passage annulé : AUTO_DELIVER_MAX doit être un entier positif (« $global_max »)." >&2
+    exit 1
+fi
+global_max=$((10#$global_max))
+projects_dir=${AUTO_DELIVER_PROJECTS_DIR:-$HOME/.claude/projects}
+here=$(main_root 2> /dev/null || true)
+[ -z "$here" ] || here=$(cd "$here" 2> /dev/null && pwd -P || true)
+unset DELIVER_CONFIG DELIVER_LOCAL_CONFIG
+exit_status=0
+if [ "$dry_run" -eq 1 ]; then
+    # A dry run changes no inbox: it works on a copy.
+    dry_state=$(mktemp -d)
+    [ ! -d "$(inbox_dir)" ] || cp -R "$(inbox_dir)" "$dry_state/inbox"
+    trap 'rm -rf "$dry_state"' EXIT
+    inbox_dir() { echo "$dry_state/inbox"; }
+fi
 
 report() {
     echo "$prefix$1"
 }
-
-exit_if_paused
 
 act() {
     [ "$dry_run" -eq 1 ] && return 0
     "$@" 9>&-
 }
 
-stop_session() {
-    if ! act claude stop "$1" > /dev/null 2>&1; then
-        report "arrêt de la session $1 en échec, à arrêter à la main (claude stop $1)"
-        return 1
+# ---------------------------------------------------------------------------
+# The repositories: registered (and, in a dry run, the current one), each with
+# its state for this pass: ok, paused, failed (board unreadable), locked (its
+# lock held elsewhere), stopped (sessions' settings unreadable), ignored
+# (registered but not followed: no or an invalid configuration). The sessions
+# of every one of them count toward the global ceiling.
+
+R_PATH=()
+R_NAME=()
+R_CONFIG=()
+R_STATE=()
+R_COMMON=()
+registered=$(registry_lines)
+if [ "$dry_run" -eq 1 ] && [ -n "$here" ] && [ -f "$here/.claude/deliver.json" ] && [ -z "$(registry_name_of "$here")" ]; then
+    if name=$(cd "$here" && gh repo view --json nameWithOwner --jq .nameWithOwner 9>&-) && valid_repo_name "$name"; then
+        registered=$(printf '%s\n%s\t%s' "$registered" "$here" "$name" | sed '/^$/d')
     fi
+fi
+
+add_repo() {
+    R_PATH+=("$1"); R_NAME+=("$2"); R_COMMON+=("$3"); R_CONFIG+=("$4"); R_STATE+=("$5")
 }
 
-if ! issues=$(project_issues); then
-    echo "passage annulé : lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ou réponse inattendue ($SCOPE_HINT)." >&2
-    exit 1
+followed=" "
+invalid=0
+while IFS=$'\t' read -r path name; do
+    [ -n "$path" ] || continue
+    if [ ! -d "$path" ]; then
+        report "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier"
+        continue
+    fi
+    if ! is_git_repo "$path" || ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || [ -z "$common" ]; then
+        report "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $name pour l'oublier"
+        continue
+    fi
+    if [ ! -f "$path/.claude/deliver.json" ]; then
+        add_repo "$path" "$name" "$common" "{}" ignored
+        continue
+    fi
+    # shellcheck disable=SC2030
+    if notice=$(AUTO_DELIVER_ROOT=$path pause_notice 2> /dev/null); then
+        report "$name : $notice"
+        followed="$followed$(lowercase "$name") "
+        add_repo "$path" "$name" "$common" "{}" paused
+        continue
+    fi
+    if ! config=$(repo_config_json "$path" 2> "${TMPDIR:-/tmp}/deliver-tick.$$"); then
+        echo "$prefix$name ignoré : configuration invalide ($(cat "${TMPDIR:-/tmp}/deliver-tick.$$")), à corriger par /deliver:setup dans $path" >&2
+        rm -f "${TMPDIR:-/tmp}/deliver-tick.$$"
+        add_repo "$path" "$name" "$common" "{}" ignored
+        invalid=1
+        exit_status=1
+        continue
+    fi
+    rm -f "${TMPDIR:-/tmp}/deliver-tick.$$"
+    followed="$followed$(lowercase "$name") "
+    add_repo "$path" "$name" "$common" "$config" ok
+done <<< "$registered"
+
+# The number of repositories in one of the states given.
+count_ok() {
+    local i state count=0
+    for i in "${!R_STATE[@]}"; do
+        for state in "$@"; do
+            [ "${R_STATE[i]}" = "$state" ] && count=$((count + 1))
+        done
+    done
+    echo "$count"
+}
+
+if [ "$(count_ok ok paused)" -eq 0 ] && [ "$invalid" -eq 0 ]; then
+    report "aucun dépôt suivi : lance /deliver:auto dans un dépôt configuré pour l'inscrire ($(registry_file))."
+    exit 0
 fi
-if ! sessions=$(sessions_json); then
+
+# The items of the inbox for a repository that is not followed (or is paused)
+# are dropped, said once per repository.
+inbox_requeue
+drop_items() {
+    local name="$1" why="$2" key item_name number dropped=0
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        read -r item_name number <<< "$(inbox_parse "$key")"
+        [ "$item_name" = "$(lowercase "$name")" ] || continue
+        [ "$dry_run" -eq 1 ] || rm -f "$(inbox_dir)/$key"
+        dropped=$((dropped + 1))
+    done <<< "$(inbox_keys)"
+    [ "$dropped" -eq 0 ] || report "$name : $why, $dropped élément(s) de l'inbox supprimé(s)"
+}
+unknown=$(inbox_keys | while IFS= read -r key; do inbox_parse "$key" | cut -d ' ' -f 1; done | sort -u)
+while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    [[ "$followed" == *" $name "* ]] || drop_items "$name" "dépôt non suivi"
+done <<< "$unknown"
+for i in "${!R_STATE[@]}"; do
+    [ "${R_STATE[i]}" = paused ] && drop_items "${R_NAME[i]}" "dépôt en pause"
+done
+
+[ "$(count_ok ok)" -gt 0 ] || exit "$exit_status"
+
+# ---------------------------------------------------------------------------
+# One sweep of the boards, then one read of the sessions of the machine.
+
+tracked=""
+for i in "${!R_STATE[@]}"; do
+    [ "${R_STATE[i]}" = ok ] || continue
+    tracked+=$(jq -c -n --arg path "${R_PATH[i]}" --arg name "${R_NAME[i]}" --argjson config "${R_CONFIG[i]}" '{path: $path, name: $name, config: $config}')$'\n'
+done
+# The columns this sweep read, kept here: an item's own content is never
+# trusted, whatever its source wrote in it.
+declare -A SEEN=()
+swept=$(collect_boards "$tracked" 9>&-) || true
+while IFS=$'\t' read -r word name number column; do
+    case "$word" in
+        seen) SEEN["$(lowercase "$name")#$number"]=$column ;;
+        failed)
+            for i in "${!R_PATH[@]}"; do
+                if [ "${R_PATH[i]}" = "$name" ] && [ "${R_STATE[i]}" = ok ]; then
+                    R_STATE[i]=failed
+                    echo "${prefix}passage annulé pour ${R_NAME[i]} : board illisible, rien n'y est changé." >&2
+                    exit_status=1
+                fi
+            done
+            ;;
+    esac
+done <<< "$swept"
+
+if ! all_sessions=$(claude agents --json 9>&-) || { [ -n "$all_sessions" ] && ! jq -e 'type == "array"' <<< "$all_sessions" > /dev/null 2>&1; }; then
     echo "passage annulé : « claude agents --json » a échoué ou n'a pas rendu une liste." >&2
     exit 1
 fi
+[ -n "$all_sessions" ] || all_sessions='[]'
+all_sessions=$(jq -c '[.[] | select(type == "object") | .cwd = (.cwd // "" | if type == "string" then . else "" end) | .name = (.name // "") | .kind = (.kind // "") | .state = (.state // "") | .status = (.status // "")]' <<< "$all_sessions")
 
-worktrees_prefix="$root/.claude/worktrees/deliver-"
+# The sessions of each repository (see session_in_repository), directory
+# resolved; a session outside every registered repository counts for none.
+R_SESSIONS=()
+for i in "${!R_PATH[@]}"; do
+    R_SESSIONS+=('[]')
+done
+while IFS= read -r session; do
+    [ -n "$session" ] || continue
+    cwd=$(jq -r .cwd <<< "$session")
+    for i in "${!R_PATH[@]}"; do
+        session_in_repository "$cwd" "${R_PATH[i]}" "${R_COMMON[i]}" || continue
+        R_SESSIONS[i]=$(jq -c --argjson session "$session" --arg cwd "$(realpath -m "$cwd")" '. + [$session | .cwd = $cwd]' <<< "${R_SESSIONS[i]}")
+        break
+    done
+done <<< "$(jq -c '.[]' <<< "$all_sessions")"
 
-status_of() {
-    jq -r --argjson number "$((10#$1))" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
+# ---------------------------------------------------------------------------
+# Repository context: the configuration and the lock of one repository at a
+# time.
+
+current=""
+enter_repo() {
+    local i="$1"
+    [ "$current" = "$i" ] && return 0
+    cd "${R_PATH[i]}"
+    # shellcheck disable=SC2031
+    export AUTO_DELIVER_ROOT="${R_PATH[i]}"
+    DELIVER_CONFIG_JSON=${R_CONFIG[i]}
+    BOARD_OWNER=$(config_get .board.owner)
+    BOARD_NUMBER=$(config_get .board.number)
+    STATUS_FIELD=$(config_get .board.statusField)
+    STATUS_READY=$(config_get .statuses.ready)
+    STATUS_IN_PROGRESS=$(config_get .statuses.inProgress)
+    STATUS_NEEDS_HUMAN=$(config_get .statuses.needsHuman)
+    STATUS_IN_REVIEW=$(config_get .statuses.inReview)
+    STATUS_DONE=$(config_get .statuses.done)
+    REPO_NAME_CACHE=${R_NAME[i]}
+    repo=${R_NAME[i]}
+    root=${R_PATH[i]}
+    worktrees_prefix="$root/.claude/worktrees/deliver-"
+    stall_minutes=${AUTO_DELIVER_STALL_MINUTES:-$(config_get '.loop.stallMinutes // 45')}
+    repo_max=$(config_get '.loop.maxParallel // ""')
+    current=$i
 }
 
-change_status() {
-    if ! act set_status "$1" "$2"; then
-        report "#$1 : passage en « $2 » en échec ($SCOPE_HINT)"
+locked=""
+release_lock() {
+    [ -n "$locked" ] || return 0
+    exec 9>&-
+    unset AUTO_DELIVER_LOCK_HELD
+    locked=""
+}
+
+# Takes the lock of a repository (see "Verrou"), without waiting; fails when it
+# is held elsewhere (a pass of a former loop, a cleanup, an emergency stop).
+lock_repo() {
+    local i="$1"
+    [ "$locked" = "$i" ] && return 0
+    release_lock
+    exec 9> "${R_COMMON[i]}/auto-deliver.lock"
+    if ! flock -n 9; then
+        exec 9>&-
+        return 1
+    fi
+    export AUTO_DELIVER_LOCK_HELD=1
+    locked=$i
+}
+
+# Whether the repository was paused meanwhile: then nothing more is done there.
+repo_paused() {
+    local i="$1" notice
+    if notice=$(global_pause_notice); then
+        # The machine was paused meanwhile: the pass stops here; what it took
+        # from the inbox comes back at the next one.
+        report "$notice"
+        release_lock
+        exit "$exit_status"
+    fi
+    notice=$(pause_notice 2> /dev/null) || return 1
+    report "$repo : $notice"
+    R_STATE[i]=paused
+    R_QUEUE[i]=""
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Delivery sessions.
+
+stop_session() {
+    if ! act claude stop "$1" > /dev/null 2>&1; then
+        report "$repo : arrêt de la session $1 en échec, à arrêter à la main (claude stop $1)"
+        return 1
     fi
 }
 
@@ -82,11 +322,11 @@ last_activity_minutes() {
 }
 
 stalled() {
-    local current="$1"
+    local session="$1"
     local age
-    [ "$(jq -r .kind <<< "$current")" = "background" ] || return 1
-    [ "$(jq -r .status <<< "$current")" != "busy" ] || return 1
-    age=$(last_activity_minutes "$(jq -r '.sessionId // ""' <<< "$current")") || return 1
+    [ "$(jq -r .kind <<< "$session")" = "background" ] || return 1
+    [ "$(jq -r .status <<< "$session")" != "busy" ] || return 1
+    age=$(last_activity_minutes "$(jq -r '.sessionId // ""' <<< "$session")") || return 1
     [ "$age" -ge "$stall_minutes" ]
 }
 
@@ -100,221 +340,465 @@ session_id_of() {
     sed -n 's/^backgrounded · \([^ ]*\) ·.*/\1/p' <<< "$1" | tail -n 1
 }
 
-# The delivery sessions' own settings (key session of .claude/deliver.local.json),
-# written to a private file passed by --settings (see write_session_settings).
-# Prepared once per pass, before the first session is launched or stopped; a
-# token that cannot be read stops the pass.
+# A session launched in this pass, so that a later look at its issue (a
+# signal that came meanwhile) sees it running.
+remember_session() {
+    local i="$1" cwd="$2" name="$3" id="$4"
+    R_SESSIONS[i]=$(jq -c --arg cwd "$cwd" --arg name "$name" --arg id "$id" \
+        '. + [{id: $id, cwd: $cwd, name: $name, kind: "background", status: "busy", state: "working"}]' <<< "${R_SESSIONS[i]}")
+}
+
+# The delivery sessions' own settings (key session of the repository's
+# .claude/deliver.local.json), written to a private file passed by --settings
+# (see write_session_settings). Prepared once per repository and pass, before
+# its first session is launched or stopped; a token that cannot be read stops
+# the pass for that repository.
+declare -A R_PREPARED=()
 session_options=()
-session_prepared=0
 prepare_session() {
     local file error
-    [ "$session_prepared" -eq 0 ] || return 0
-    session_prepared=1
     file=$(session_settings_path 9>&-)
-    if [ "$(config_get 'has("session")')" != "true" ]; then
+    session_options=()
+    if [ "$(config_get 'has("session")')" = "true" ]; then
+        session_options=(--settings "$file")
+    fi
+    case "${R_PREPARED[$current]:-}" in
+        ok) return 0 ;;
+        failed) return 1 ;;
+    esac
+    R_PREPARED[$current]=ok
+    if [ "${#session_options[@]}" -eq 0 ]; then
         # A file left from an earlier setting still holds a token.
         [ "$dry_run" -eq 1 ] || rm -f "$file"
         return 0
     fi
-    session_options=(--settings "$file")
     [ "$dry_run" -eq 0 ] || return 0
     if ! error=$(missing_sandbox_tool); then
-        echo "${prefix}passage arrêté : bac à sable indisponible ($error absent)" >&2
-        exit 1
+        error="bac à sable indisponible ($error absent)"
+    elif ! error=$(write_session_settings "$file" 9>&-); then
+        :
+    else
+        return 0
     fi
-    if ! error=$(write_session_settings "$file" 9>&-); then
-        echo "${prefix}passage arrêté : $error" >&2
-        exit 1
-    fi
+    echo "${prefix}$repo : passage arrêté : $error" >&2
+    R_PREPARED[$current]=failed
+    R_STATE[current]=stopped
+    R_QUEUE[current]=""
+    exit_status=1
+    return 1
 }
 
 launch() {
-    local number="$1" worktree="$2" session_id="${3:-}" output
-    prepare_session
-    local options=(${session_options[@]+"${session_options[@]}"} -n "deliver #$number" --permission-mode auto --remote-control "deliver #$number" "/deliver:manual --auto #$number")
+    local number="$1" worktree="$2" session_id="${3:-}" output name
+    prepare_session || return 1
+    name=$(session_name "$repo" "$number")
+    local options=(${session_options[@]+"${session_options[@]}"} -n "$name" --permission-mode auto --remote-control "$name" "/deliver:manual --auto #$number")
     if [ -n "$session_id" ] && [ -d "$worktree" ]; then
         if ! output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg --resume "$session_id" "${options[@]}"); then
-            report "#$number : reprise de la session $session_id en échec"
+            report "$repo#$number : reprise de la session $session_id en échec"
             return 1
         fi
-        report "#$number reprise$(session_suffix "$(session_id_of "$output")")"
+        report "$repo#$number reprise$(session_suffix "$(session_id_of "$output")")"
     elif [ -d "$worktree" ]; then
-        output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg "${options[@]}") || return 1
-        report "#$number reprise$(session_suffix "$(session_id_of "$output")")"
+        if ! output=$(cd "$worktree" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg "${options[@]}"); then
+            report "$repo#$number : reprise en échec"
+            return 1
+        fi
+        report "$repo#$number reprise$(session_suffix "$(session_id_of "$output")")"
     else
-        output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg -w "deliver-$number" "${options[@]}") || return 1
-        report "#$number lancée$(session_suffix "$(session_id_of "$output")")"
+        if ! output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg -w "deliver-$number" "${options[@]}"); then
+            report "$repo#$number : lancement en échec"
+            exit_status=1
+            return 1
+        fi
+        report "$repo#$number lancée$(session_suffix "$(session_id_of "$output")")"
+    fi
+    remember_session "$current" "$worktree" "$name" "$(session_id_of "$output")"
+}
+
+change_status() {
+    if ! act set_status "$1" "$2"; then
+        report "$repo#$1 : passage en « $2 » en échec ($SCOPE_HINT)"
     fi
 }
 
 waiting_for_resume() {
-    local current="$1" status="$2"
+    local session="$1" status="$2"
     [ "$status" = "$STATUS_READY" ] || return 1
-    [ "$(jq -r .kind <<< "$current")" = "background" ] || return 1
-    [ "$(jq -r .status <<< "$current")" != "busy" ]
+    [ "$(jq -r .kind <<< "$session")" = "background" ] || return 1
+    [ "$(jq -r .status <<< "$session")" != "busy" ]
 }
 
-kept='[]'
-while read -r current; do
-    [ -n "$current" ] || continue
-    number=$(issue_of_session "$current" "$worktrees_prefix")
-    if [ "$(jq -r .kind <<< "$current")" = "background" ] && [ "$(jq -r .state <<< "$current")" = "done" ] && [ -n "$number" ]; then
-        case "$number" in
-            *[!0-9]*) finished=1 ;;
-            *)
-                case "$(status_of "$number")" in
-                    "$STATUS_IN_PROGRESS" | "$STATUS_READY") finished=0 ;;
-                    *) finished=1 ;;
-                esac
-                ;;
-        esac
-        if [ "$finished" -eq 1 ]; then
-            stop_session "$(jq -r .id <<< "$current")" || true
+# The deliveries running in a repository: worktrees `deliver-*` with a session,
+# plus the sessions named after an issue elsewhere, one place per issue number,
+# plus the memory tidy while it runs.
+active_of() {
+    local i="$1" short
+    short="deliver ${R_NAME[i]#*/}#"
+    jq -r --arg prefix "${R_PATH[i]}/.claude/worktrees/deliver-" --arg short "$short" \
+        '([.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0])
+            elif (.name | startswith("deliver #")) then (.name | ltrimstr("deliver #"))
+            elif (.name | startswith($short)) then (.name | ltrimstr($short))
+            else empty end] | unique | length)
+         + ([.[] | select(.name == "deliver memory" and .kind == "background")] | if length > 0 then 1 else 0 end)' \
+        <<< "${R_SESSIONS[i]}"
+}
+
+# ---------------------------------------------------------------------------
+# Triage of one repository, under its lock: everything that takes no new place,
+# and, for what does (the memory tidy, a launch, a resume, a touch-up), a line
+# in the repository's queue, in today's order.
+
+R_QUEUE=()
+R_ITEMS=()
+R_COLUMNS=()
+R_ROUND=()
+for i in "${!R_PATH[@]}"; do
+    R_QUEUE+=("")
+    R_ITEMS+=("")
+    R_COLUMNS+=('{}')
+    R_ROUND+=('[]')
+done
+
+memory_name="deliver memory"
+
+# Takes the inbox items of the repository and reads their column: the one the
+# sweep saw in this pass, else one targeted read of the board.
+take_items() {
+    local i="$1" key name number column columns='{}' taken=""
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        read -r name number <<< "$(inbox_parse "$key")"
+        [ "$name" = "$(lowercase "$repo")" ] || continue
+        inbox_take "$key" || continue
+        if [ -n "${SEEN[$name#$number]+x}" ]; then
+            column=${SEEN[$name#$number]}
+            unset "SEEN[$name#$number]"
+        elif ! column=$(issue_column "$repo" "$number"); then
+            report "$repo#$number : lecture de sa colonne en échec ($SCOPE_HINT), gardée pour le passage suivant"
+            inbox_release "$key"
             continue
         fi
-    fi
-    kept=$(jq -c --argjson session "$current" '. + [$session]' <<< "$kept")
-done <<< "$(jq -c '.[]' <<< "$sessions")"
-sessions=$kept
+        taken+="$key"$'\n'
+        columns=$(jq -c --arg number "$number" --arg column "$column" '.[$number] = $column' <<< "$columns")
+    done <<< "$(inbox_keys)"
+    R_ITEMS[i]=$taken
+    R_ROUND[i]=$(jq -c 'keys' <<< "$columns")
+    R_COLUMNS[i]=$(jq -c --argjson new "$columns" '. + $new' <<< "${R_COLUMNS[i]}")
+}
 
-active=$(jq -r --arg prefix "$worktrees_prefix" \
-    '[.[] | if (.cwd | startswith($prefix)) then (.cwd | ltrimstr($prefix) | split("/")[0]) elif (.name | startswith("deliver #")) then (.name | ltrimstr("deliver #")) else empty end] | unique | length' <<< "$sessions")
+status_of() {
+    jq -r --arg number "$((10#$1))" '.[$number] // ""' <<< "${R_COLUMNS[current]}"
+}
 
-# The memory tidy: one background session named "deliver memory", in the main
-# repository, launched every memory.tidyDays days when the memory has notes. It
-# takes a place under the ceiling while it runs, and is weighed before the
-# issues to launch, so a steady queue cannot hold it back for ever. It is stopped
-# once finished or stalled. An interactive session of that name is not the tidy.
-memory_name="deliver memory"
-memory_current=$(jq -c --arg name "$memory_name" 'first(.[] | select(.name == $name and .kind == "background")) // empty' <<< "$sessions")
-if [ -n "$memory_current" ]; then
-    memory_id=$(jq -r '.id // ""' <<< "$memory_current")
-    if [ "$(jq -r .state <<< "$memory_current")" = "done" ]; then
-        if stop_session "$memory_id"; then
-            line="mémoire : tri fini, session $memory_id arrêtée"
-            proposals=$("$DELIVER_BIN/deliver-memory" proposals --count 9>&-) || proposals=0
-            if [ "$proposals" -eq 1 ]; then
-                line="$line ; 1 proposition pour les conventions, à voir avec /deliver:memory"
-            elif [ "$proposals" -gt 1 ]; then
-                line="$line ; $proposals propositions pour les conventions, à voir avec /deliver:memory"
+# The issues looked at in this round whose column is one of the arguments.
+numbers_in() {
+    jq -r --argjson columns "$(jq -c -n '$ARGS.positional' --args "$@")" --argjson round "${R_ROUND[current]}" \
+        'to_entries[] | select(.key as $key | $round | index($key)) | select(.value as $value | $columns | index($value)) | .key' <<< "${R_COLUMNS[current]}" | sort -n
+}
+
+triage_repo() {
+    local i="$1" round="$2" sessions kept current_session number finished status worktree paused_id
+    local memory_current memory_id line proposals due_status due_error url activity conflict comments reasons reason
+    sessions=${R_SESSIONS[i]}
+
+    # A finished background session whose issue is neither in progress nor
+    # ready is stopped, which frees its place.
+    kept='[]'
+    while read -r current_session; do
+        [ -n "$current_session" ] || continue
+        number=$(issue_of_session "$current_session" "$worktrees_prefix" "$repo")
+        if [ "$(jq -r .kind <<< "$current_session")" = "background" ] && [ "$(jq -r .state <<< "$current_session")" = "done" ] && [ -n "$number" ]; then
+            case "$number" in
+                *[!0-9]*) finished=1 ;;
+                *)
+                    case "$(status_of "$number")" in
+                        "$STATUS_IN_PROGRESS" | "$STATUS_READY") finished=0 ;;
+                        *) finished=1 ;;
+                    esac
+                    ;;
+            esac
+            if [ "$finished" -eq 1 ]; then
+                stop_session "$(jq -r .id <<< "$current_session")" || true
+                continue
             fi
-            report "$line"
-        else
-            active=$((active + 1))
         fi
-    elif stalled "$memory_current"; then
-        if stop_session "$memory_id"; then
-            report "mémoire : tri bloqué depuis $stall_minutes min, session $memory_id arrêtée"
-        else
-            active=$((active + 1))
-        fi
-    else
-        report "mémoire : tri en cours$(session_suffix "$memory_id")"
-        active=$((active + 1))
-    fi
-else
-    due_status=0
-    due_error=$("$DELIVER_BIN/deliver-memory" due 2>&1 > /dev/null 9>&-) || due_status=$?
-    if [ "$due_status" -eq 0 ]; then
-        if [ "$active" -ge "$max" ]; then
-            report "mémoire : tri en attente (plafond)"
-        elif prepare_session && output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg ${session_options[@]+"${session_options[@]}"} -n "$memory_name" --permission-mode auto --remote-control "$memory_name" "/deliver:memory --auto"); then
-            act "$DELIVER_BIN/deliver-memory" tidied
-            report "mémoire : tri lancé$(session_suffix "$(session_id_of "$output")")"
-            active=$((active + 1))
-        else
-            report "mémoire : lancement du tri en échec"
-        fi
-    elif [ "$due_status" -ne 1 ]; then
-        report "mémoire : échéance du tri illisible ($(printf '%s\n' "$due_error" | sed '/^[[:space:]]*$/d' | head -n 1))"
-    fi
-fi
+        kept=$(jq -c --argjson session "$current_session" '. + [$session]' <<< "$kept")
+    done <<< "$(jq -c '.[]' <<< "$sessions")"
+    R_SESSIONS[i]=$kept
 
-watched=$(jq -c --arg ready "$STATUS_READY" --arg progress "$STATUS_IN_PROGRESS" --arg human "$STATUS_NEEDS_HUMAN" \
-    '[.[] | select(.status == $ready or .status == $progress or .status == $human) | .number] | unique' <<< "$issues")
+    # The memory tidy (see "Mémoire des livraisons"), weighed before the issues.
+    if [ "$round" -eq 1 ]; then
+        memory_current=$(jq -c --arg name "$memory_name" 'first(.[] | select(.name == $name and .kind == "background")) // empty' <<< "${R_SESSIONS[i]}")
+        if [ -n "$memory_current" ]; then
+            memory_id=$(jq -r '.id // ""' <<< "$memory_current")
+            if [ "$(jq -r .state <<< "$memory_current")" = "done" ]; then
+                if stop_session "$memory_id"; then
+                    R_SESSIONS[i]=$(jq -c --arg id "$memory_id" 'map(select(.id != $id))' <<< "${R_SESSIONS[i]}")
+                    line="$repo : mémoire : tri fini, session $memory_id arrêtée"
+                    proposals=$("$DELIVER_BIN/deliver-memory" proposals --count 9>&-) || proposals=0
+                    if [ "$proposals" -eq 1 ]; then
+                        line="$line ; 1 proposition pour les conventions, à voir avec /deliver:memory"
+                    elif [ "$proposals" -gt 1 ]; then
+                        line="$line ; $proposals propositions pour les conventions, à voir avec /deliver:memory"
+                    fi
+                    report "$line"
+                fi
+            elif stalled "$memory_current"; then
+                if stop_session "$memory_id"; then
+                    R_SESSIONS[i]=$(jq -c --arg id "$memory_id" 'map(select(.id != $id))' <<< "${R_SESSIONS[i]}")
+                    report "$repo : mémoire : tri bloqué depuis $stall_minutes min, session $memory_id arrêtée"
+                fi
+            else
+                report "$repo : mémoire : tri en cours$(session_suffix "$memory_id")"
+            fi
+        else
+            due_status=0
+            due_error=$("$DELIVER_BIN/deliver-memory" due 2>&1 > /dev/null 9>&-) || due_status=$?
+            if [ "$due_status" -eq 0 ]; then
+                R_QUEUE[i]+="memory"$'\n'
+            elif [ "$due_status" -ne 1 ]; then
+                report "$repo : mémoire : échéance du tri illisible ($(printf '%s\n' "$due_error" | sed '/^[[:space:]]*$/d' | head -n 1))"
+            fi
+        fi
+    fi
 
-for number in $(jq -r '.[]' <<< "$watched" | sort -n); do
-    worktree="${worktrees_prefix}$number"
-    current=$(session_for "$sessions" "$worktree" "deliver #$number") || exit 1
-    status=$(status_of "$number")
-    if [ "$status" != "$STATUS_READY" ] && [ -z "$current" ] && [ ! -d "$worktree" ]; then
-        continue
-    fi
-    if [ "$status" = "$STATUS_NEEDS_HUMAN" ]; then
-        paused_id=""
-        [ -n "$current" ] && paused_id=$(jq -r '.id // ""' <<< "$current")
-        report "#$number en pause ($STATUS_NEEDS_HUMAN${paused_id:+, session $paused_id})"
-        continue
-    fi
-    if [ -n "$current" ] && waiting_for_resume "$current" "$status"; then
-        prepare_session
-        stop_session "$(jq -r .id <<< "$current")" || continue
-        launch "$number" "$worktree" "$(jq -r '.sessionId // ""' <<< "$current")" || continue
-        change_status "$number" "$STATUS_IN_PROGRESS"
-        continue
-    fi
-    if [ -n "$current" ]; then
-        if stalled "$current"; then
-            stop_session "$(jq -r .id <<< "$current")" || continue
-            change_status "$number" "$STATUS_NEEDS_HUMAN"
-            act gh issue comment "$number" --body "<!-- deliver:stalled -->
+    for number in $(numbers_in "$STATUS_READY" "$STATUS_IN_PROGRESS" "$STATUS_NEEDS_HUMAN"); do
+        [ "${R_STATE[i]}" = ok ] || return 0
+        worktree="${worktrees_prefix}$number"
+        current_session=$(session_for "${R_SESSIONS[i]}" "$worktree" "$number" "$repo") || return 1
+        status=$(status_of "$number")
+        if [ "$status" != "$STATUS_READY" ] && [ -z "$current_session" ] && [ ! -d "$worktree" ]; then
+            continue
+        fi
+        if [ "$status" = "$STATUS_NEEDS_HUMAN" ]; then
+            paused_id=""
+            [ -n "$current_session" ] && paused_id=$(jq -r '.id // ""' <<< "$current_session")
+            report "$repo#$number en pause ($STATUS_NEEDS_HUMAN${paused_id:+, session $paused_id})"
+            continue
+        fi
+        if [ -n "$current_session" ] && waiting_for_resume "$current_session" "$status"; then
+            prepare_session || return 0
+            stop_session "$(jq -r .id <<< "$current_session")" || continue
+            R_SESSIONS[i]=$(jq -c --arg id "$(jq -r .id <<< "$current_session")" 'map(select(.id != $id))' <<< "${R_SESSIONS[i]}")
+            launch "$number" "$worktree" "$(jq -r '.sessionId // ""' <<< "$current_session")" || continue
+            change_status "$number" "$STATUS_IN_PROGRESS"
+            continue
+        fi
+        if [ -n "$current_session" ]; then
+            if stalled "$current_session"; then
+                stop_session "$(jq -r .id <<< "$current_session")" || continue
+                R_SESSIONS[i]=$(jq -c --arg id "$(jq -r .id <<< "$current_session")" 'map(select(.id != $id))' <<< "${R_SESSIONS[i]}")
+                change_status "$number" "$STATUS_NEEDS_HUMAN"
+                act gh issue comment "$number" --body "<!-- deliver:stalled -->
 La livraison n'avance plus depuis $stall_minutes minutes (permission refusée, attente, ou fin de session sans pause ni PR) : sa session est arrêtée. Regarde \`claude logs\` ou reprends à la main, puis remets le ticket en « $STATUS_READY » dans le projet pour la relancer." > /dev/null
-            report "#$number bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
-            active=$((active - 1))
-        else
-            report "#$number en cours$(session_suffix "$(jq -r '.id // ""' <<< "$current")")"
+                report "$repo#$number bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
+            else
+                report "$repo#$number en cours$(session_suffix "$(jq -r '.id // ""' <<< "$current_session")")"
+            fi
+            continue
         fi
-        continue
+        R_QUEUE[i]+="launch $number $status"$'\n'
+    done
+
+    for number in $(numbers_in "$STATUS_IN_REVIEW"); do
+        worktree="${worktrees_prefix}$number"
+        [ -d "$worktree" ] || continue
+        url=$(review_url "$worktree")
+        line="$repo#$number en revue"
+        [ -n "$url" ] && line="$line, à tester sur $url"
+        current_session=$(session_for "${R_SESSIONS[i]}" "$worktree" "$number" "$repo") || return 1
+        if [ -n "$current_session" ]; then
+            report "$line"
+            continue
+        fi
+        if ! activity=$(review_activity "$worktree" "$number"); then
+            report "$line ; lecture de la PR en échec, conflits et commentaires non surveillés"
+            continue
+        fi
+        read -r conflict comments <<< "${activity:-0 0}"
+        reasons=()
+        [ "$conflict" -eq 1 ] && reasons+=("conflit avec main")
+        if [ "$comments" -eq 1 ]; then
+            reasons+=("1 commentaire")
+        elif [ "$comments" -gt 1 ]; then
+            reasons+=("$comments commentaires")
+        fi
+        if [ "${#reasons[@]}" -eq 0 ]; then
+            report "$line"
+            continue
+        fi
+        reason=$(IFS=,; echo "${reasons[*]}")
+        reason=${reason//,/, }
+        R_QUEUE[i]+="touchup $number $reason"$'\n'
+    done
+}
+
+# Launches one line of a repository's queue, if the ceilings leave a place.
+run_queued() {
+    local i="$1" kind="$2" number="$3" rest="$4" repo_full=0 worktree output
+    if [ -n "$repo_max" ] && [ "${R_ACTIVE[i]}" -ge "$repo_max" ]; then
+        repo_full=1
     fi
-    if [ "$active" -ge "$max" ]; then
-        report "#$number en attente (plafond)"
-        continue
+    if [ "$global_active" -ge "$global_max" ] || [ "$repo_full" -eq 1 ]; then
+        case "$kind" in
+            memory) report "$repo : mémoire : tri en attente (plafond)" ;;
+            launch) report "$repo#$number en attente (plafond)" ;;
+            touchup) report "$repo#$number en revue : $rest, retouche en attente (plafond)" ;;
+        esac
+        return 0
     fi
-    launch "$number" "$worktree" || exit 1
-    [ "$status" = "$STATUS_IN_PROGRESS" ] || change_status "$number" "$STATUS_IN_PROGRESS"
-    active=$((active + 1))
+    if ! lock_repo "$i"; then
+        if [ -n "$number" ]; then
+            report "$repo#$number : verrou du dépôt tenu ailleurs, gardée pour le passage suivant"
+            inbox_release "$(inbox_key "$repo" "$number")"
+        else
+            report "$repo : mémoire : verrou du dépôt tenu ailleurs, tri reporté au passage suivant"
+        fi
+        return 0
+    fi
+    repo_paused "$i" && return 0
+    case "$kind" in
+        memory)
+            prepare_session || return 0
+            if output=$(cd "$root" && act env -u AUTO_DELIVER_LOCK_HELD claude --bg ${session_options[@]+"${session_options[@]}"} -n "$memory_name" --permission-mode auto --remote-control "$memory_name" "/deliver:memory --auto"); then
+                act "$DELIVER_BIN/deliver-memory" tidied
+                report "$repo : mémoire : tri lancé$(session_suffix "$(session_id_of "$output")")"
+                remember_session "$i" "$root" "$memory_name" "$(session_id_of "$output")"
+            else
+                report "$repo : mémoire : lancement du tri en échec"
+                return 0
+            fi
+            ;;
+        launch)
+            worktree="${worktrees_prefix}$number"
+            launch "$number" "$worktree" || return 0
+            [ "$rest" = "$STATUS_IN_PROGRESS" ] || change_status "$number" "$STATUS_IN_PROGRESS"
+            ;;
+        touchup)
+            prepare_session || return 0
+            report "$repo#$number en revue : $rest, retouche lancée"
+            launch "$number" "${worktrees_prefix}$number" || return 0
+            change_status "$number" "$STATUS_IN_PROGRESS"
+            ;;
+    esac
+    R_ACTIVE[i]=$((R_ACTIVE[i] + 1))
+    global_active=$((global_active + 1))
+    last_turn=$repo
+}
+
+# Whether the inbox holds an item of a repository ($1, lower case).
+has_items() {
+    local key name number
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        read -r name number <<< "$(inbox_parse "$key")"
+        [ "$name" = "$1" ] && return 0
+    done <<< "$(inbox_keys)"
+    return 1
+}
+
+# The turn: the launches start, at each pass, with the repository after the one
+# that launched last, so that none takes every place freed one at a time.
+turn_file="$(deliver_state_dir)/turn"
+last_turn=$(head -n 1 "$turn_file" 2> /dev/null || true)
+order=()
+start=0
+for i in "${!R_NAME[@]}"; do
+    if [ "$(lowercase "${R_NAME[i]}")" = "$(lowercase "$last_turn")" ]; then
+        start=$((i + 1))
+    fi
+done
+for i in "${!R_NAME[@]}"; do
+    order+=($(((start + i) % ${#R_NAME[@]})))
 done
 
-for number in $(jq -r --arg review "$STATUS_IN_REVIEW" '[.[] | select(.status == $review) | .number] | unique | .[]' <<< "$issues" | sort -n); do
-    worktree="${worktrees_prefix}$number"
-    [ -d "$worktree" ] || continue
-    url=$(review_url "$worktree")
-    line="#$number en revue"
-    [ -n "$url" ] && line="$line, à tester sur $url"
-    current=$(session_for "$sessions" "$worktree" "deliver #$number") || exit 1
-    if [ -n "$current" ]; then
-        report "$line"
-        continue
-    fi
-    if ! activity=$(review_activity "$worktree" "$number"); then
-        report "$line ; lecture de la PR en échec, conflits et commentaires non surveillés"
-        continue
-    fi
-    read -r conflict comments <<< "${activity:-0 0}"
-    reasons=()
-    [ "$conflict" -eq 1 ] && reasons+=("conflit avec main")
-    if [ "$comments" -eq 1 ]; then
-        reasons+=("1 commentaire")
-    elif [ "$comments" -gt 1 ]; then
-        reasons+=("$comments commentaires")
-    fi
-    if [ "${#reasons[@]}" -eq 0 ]; then
-        report "$line"
-        continue
-    fi
-    reason=$(IFS=,; echo "${reasons[*]}")
-    reason=${reason//,/, }
-    if [ "$active" -ge "$max" ]; then
-        report "#$number en revue : $reason, retouche en attente (plafond)"
-        continue
-    fi
-    prepare_session
-    report "#$number en revue : $reason, retouche lancée"
-    launch "$number" "$worktree" || continue
-    change_status "$number" "$STATUS_IN_PROGRESS"
-    active=$((active + 1))
+R_ACTIVE=()
+for i in "${!R_PATH[@]}"; do
+    R_ACTIVE+=(0)
 done
 
+for round in 1 2; do
+    # Triage, one repository at a time, under its lock.
+    worked=0
+    for i in "${!R_PATH[@]}"; do
+        [ "${R_STATE[i]}" = ok ] || continue
+        enter_repo "$i"
+        if [ "$round" -eq 2 ] && ! has_items "$(lowercase "$repo")"; then
+            continue
+        fi
+        if ! lock_repo "$i"; then
+            report "$repo : passage déjà en cours dans ce dépôt (verrou tenu ailleurs), ses issues attendent le passage suivant"
+            R_STATE[i]=locked
+            continue
+        fi
+        repo_paused "$i" && continue
+        worked=1
+        take_items "$i"
+        triage_repo "$i" "$round" || exit_status=1
+    done
+    [ "$round" -eq 1 ] || [ "$worked" -eq 1 ] || break
+
+    # The places: one per running delivery, on the machine and per repository.
+    global_active=0
+    for i in "${!R_PATH[@]}"; do
+        R_ACTIVE[i]=$(active_of "$i")
+        global_active=$((global_active + R_ACTIVE[i]))
+    done
+
+    # Launches, in turn between the repositories, smallest number first in each.
+    progress=1
+    while [ "$progress" -eq 1 ]; do
+        progress=0
+        for i in "${order[@]}"; do
+            [ -n "${R_QUEUE[i]}" ] || continue
+            line=$(head -n 1 <<< "${R_QUEUE[i]}")
+            R_QUEUE[i]=$(tail -n +2 <<< "${R_QUEUE[i]}")
+            [ -z "${R_QUEUE[i]}" ] || R_QUEUE[i]+=$'\n'
+            progress=1
+            [ "${R_STATE[i]}" = ok ] || continue
+            enter_repo "$i"
+            read -r kind number rest <<< "$line"
+            if [ "$kind" = memory ]; then
+                number=""
+                rest=""
+            fi
+            run_queued "$i" "$kind" "$number" "$rest"
+        done
+    done
+
+    # The items looked at are done with; a signal that came meanwhile has made
+    # a new one, looked at in the next round.
+    for i in "${!R_PATH[@]}"; do
+        while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            inbox_done "$key"
+        done <<< "${R_ITEMS[i]}"
+        R_ITEMS[i]=""
+    done
+    [ "$dry_run" -eq 0 ] || break
+done
+
+# Cleanup of each repository, under its lock.
 if [ "$dry_run" -eq 0 ]; then
-    "$DELIVER_BIN/deliver-clean" 9>&-
+    for i in "${!R_PATH[@]}"; do
+        case "${R_STATE[i]}" in
+            ok | stopped) ;;
+            *) continue ;;
+        esac
+        enter_repo "$i"
+        lock_repo "$i" || continue
+        repo_paused "$i" && continue
+        clean_status=0
+        clean_output=$("$DELIVER_BIN/deliver-clean" 2>&1 9>&-) || clean_status=$?
+        while IFS= read -r line; do
+            [ -n "$line" ] && report "$repo : $line"
+        done <<< "$clean_output"
+        [ "$clean_status" -eq 0 ] || exit_status=1
+    done
 fi
+release_lock
+if [ "$dry_run" -eq 0 ] && [ -n "$last_turn" ]; then
+    printf '%s\n' "$last_turn" > "$turn_file" || true
+fi
+exit "$exit_status"

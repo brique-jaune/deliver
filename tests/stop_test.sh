@@ -81,6 +81,62 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
     assert_contains "$output" "#72 : session interactive a7 laissée ouverte" "session interactive"
 }
 
+test_sessions_named_after_the_repository_are_stopped() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    mkdir -p "$SANDBOX/main/src"
+    issues "68:In progress" "70:Ready" "71:Ready" "72:Ready"
+    sessions "$(session a1 "$worktree" "deliver widgets#68" background busy working)" \
+        "$(session a2 "$SANDBOX/main/src" "deliver widgets#70" background busy working)" \
+        "$(session a3 "$SANDBOX/main" "deliver other#71" background busy working)" \
+        "$(session a4 "$SANDBOX/main" "deliver widgets2#72" background busy working)" \
+        "$(session a5 "$SANDBOX/other" "deliver widgets#71" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a1" "session du worktree arrêtée"
+    assert_contains "$(stub_log)" "claude stop a2" "session nommée d'après le dépôt arrêtée"
+    assert_not_contains "$(stub_log)" "claude stop a3" "session nommée d'après un autre dépôt gardée"
+    assert_not_contains "$(stub_log)" "claude stop a4" "nom de dépôt qui commence pareil gardé"
+    assert_not_contains "$(stub_log)" "claude stop a5" "session hors du dépôt gardée"
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "68"
+    assert_contains "$output" "#70 : session a2 arrêtée, issue en « Needs human »" "70"
+    assert_contains "$(stub_log)" "gh issue comment 70 --body <!-- deliver:stopped -->" "commentaire sur 70"
+    assert_not_contains "$(stub_log)" "gh issue comment 71" "71 laissée"
+    assert_not_contains "$(stub_log)" "gh issue comment 72" "72 laissée"
+    assert_not_contains "$output" "#71" "71 absente du compte rendu"
+    assert_not_contains "$output" "nom du dépôt illisible" "nom lu"
+}
+
+test_repository_name_is_read_from_the_registry() {
+    local root output code=0
+    root=$(git -C "$SANDBOX/main" rev-parse --show-toplevel)
+    mkdir -p "$XDG_CONFIG_HOME/deliver"
+    printf '%s\tacme/widgets\n' "$root" > "$XDG_CONFIG_HOME/deliver/repos"
+    mkdir -p "$SANDBOX/main/src"
+    issues "70:Ready"
+    sessions "$(session a2 "$SANDBOX/main/src" "deliver widgets#70" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a2" "session nommée d'après le dépôt arrêtée"
+    assert_eq "$(grep -c "^gh api graphql" "$STUB_LOG")" "$(grep -c "^gh repo view" "$STUB_LOG")" "nom du dépôt lu dans le registre, GitHub lu seulement pour le projet"
+}
+
+test_unreadable_repository_name_still_stops_the_former_names() {
+    local output code=0
+    mkdir -p "$SANDBOX/main/src"
+    issues "70:Ready" "71:Ready"
+    stub_exit gh.repo-view 1
+    sessions "$(session a1 "$SANDBOX/main" "deliver #70" background busy working)" \
+        "$(session a2 "$SANDBOX/main/src" "deliver widgets#71" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a1" "ancien nom toujours reconnu"
+    assert_not_contains "$(stub_log)" "claude stop a2" "nouveau nom inconnu sans le nom du dépôt"
+    assert_contains "$output" "nom du dépôt illisible" "nom illisible annoncé"
+    assert_contains "$output" "Arrêt incomplet" "arrêt incomplet"
+    [ -f "$(pause_path)" ] || fail "fichier de pause absent"
+}
+
 test_sessions_launched_while_waiting_are_stopped_too() {
     local first second output
     first=$(add_worktree deliver-68)
@@ -767,8 +823,9 @@ test_tick_after_stop_does_nothing() {
     "$STOP" > /dev/null
     : > "$STUB_LOG"
     output=$("$BIN_DIR/deliver-tick")
-    assert_contains "$output" "boucle en pause" "passage inerte"
-    assert_eq "" "$(stub_log)" "aucun appel"
+    assert_contains "$output" "acme/widgets : boucle en pause" "passage inerte"
+    assert_not_contains "$(stub_log)" "gh api" "board non lu"
+    assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
 }
 
 test_check_passes_without_pause() {

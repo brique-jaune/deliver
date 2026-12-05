@@ -60,19 +60,21 @@ Puis les autres clés :
 - `conventions` : fichiers et dossiers qui font foi pour le code (instructions des agents, conventions, spec fonctionnelle), lus au cadrage de chaque livraison. Le test E2E de `/deliver:manual` y cherche comment peupler la base de l'environnement d'un worktree (seed, fixtures, script, client de la base) : si aucun fichier proposé ne le dit, le signaler à l'utilisateur, sans rien écrire dans ses conventions.
 - `taskWorktreeLinks` : chemins (dépendances installées, par exemple) liés par lien symbolique du worktree de livraison vers les worktrees de tâche des sous-agents, jamais commités.
 - `branchPrefixes` : types de branche permis (défaut `feat`, `fix`, `chore`, `docs`, `refactor`).
-- `loop` : `interval` (format de `/loop`, défaut `5m`), `maxParallel` (livraisons simultanées, défaut `2`), `stallMinutes` (minutes sans activité avant de passer une session dans la colonne du rôle `needsHuman`, défaut `45`). Ce sont les valeurs partagées par l'équipe ; chacun peut les remplacer pour sa machine à l'étape 6.
+- `loop` : `stallMinutes` seulement (minutes sans activité avant de passer une session dans la colonne du rôle `needsHuman`, défaut `45`). Le rythme de la boucle et le plafond global ne s'écrivent plus ici : ils dépendent de la machine (étape 6). Un fichier existant qui a encore `loop.interval` ou `loop.maxParallel` : `deliver-config check` l'avertit ; proposer de retirer ces clés, en reportant leur valeur dans la configuration de la machine (étape 6) si elle n'en a pas.
 - `memory` : `tidyDays` (jours entre deux tris de la mémoire des livraisons lancés par la boucle, de 1 à 3650, défaut `7`).
 - `language` : `fr`, seule langue des textes.
 
 ## 5. Écrire `.claude/deliver.json`
 
-Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`), `loop` (`interval`, `maxParallel`, `stallMinutes`), `memory` (`tidyDays`, seulement s'il diffère du défaut), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
+Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`), `loop` (`stallMinutes`, seulement s'il diffère du défaut), `memory` (`tidyDays`, seulement s'il diffère du défaut), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
 
-## 6. Réglages locaux : `.claude/deliver.local.json`
+## 6. La machine et les réglages locaux
 
-Fichier propre à l'utilisateur, à la racine du dépôt principal (`deliver-config path --local`), jamais versionné, qui remplace des valeurs de `loop` pour sa machine. Seules les clés `loop` (`interval`, `maxParallel`, `stallMinutes`) et `session` (étape 7) y sont permises ; une écriture garde l'autre clé telle quelle. Demander si l'utilisateur veut régler la boucle autrement que l'équipe ; rejoué, proposer les valeurs locales actuelles (lues dans le fichier). Non : ne rien écrire et passer à la suite.
+**Machine** : une seule boucle par machine suit tous les dépôts inscrits (`deliver-repos list`). Sa configuration, `~/.config/deliver/config.json` (`deliver-config path --machine`, facultative), donne `loop.interval` (rythme de la boucle, format de `/loop`, défaut `5m`) et `loop.maxParallel` (sessions de livraison simultanées sur toute la machine, tous dépôts confondus, défaut `2`). Une seule question : garder les valeurs actuelles (`deliver-config machine`) ou les changer ; une valeur retirée de `.claude/deliver.json` (étape 4) est proposée si la machine n'en a pas. N'écrire que les valeurs qui diffèrent du défaut, diff montré, après accord, puis `deliver-config machine`, sortie relayée. Puis inscrire le dépôt : `deliver-repos add`, sortie relayée (idempotent).
 
-Oui : demander chaque valeur, la valeur partagée en défaut, et n'écrire que celles qui en diffèrent. Montrer le diff, écrire après accord, puis `deliver-config check`, sortie relayée. Si `.claude/deliver.local.json` n'est pas ignoré par git (`git check-ignore -q .claude/deliver.local.json` échoue), proposer d'ajouter la ligne `/.claude/deliver.local.json` au `.gitignore` du dépôt, diff montré, après accord.
+**Réglages locaux** : `.claude/deliver.local.json`, à la racine du dépôt principal (`deliver-config path --local`), jamais versionné. Seules les clés `loop` (`maxParallel`, un plafond propre à ce dépôt en plus du plafond global, et `stallMinutes`) et `session` (étape 7) y sont permises ; une écriture garde l'autre clé telle quelle. Demander si l'utilisateur veut un plafond propre au dépôt ou un autre délai de blocage ; rejoué, proposer les valeurs locales actuelles (lues dans le fichier). Non : ne rien écrire et passer à la suite. Un `loop.interval` encore présent dans ce fichier est ignoré : proposer de le retirer.
+
+Oui : demander chaque valeur et n'écrire que celles qui sont réglées. Montrer le diff, écrire après accord, puis `deliver-config check`, sortie relayée. Si `.claude/deliver.local.json` n'est pas ignoré par git (`git check-ignore -q .claude/deliver.local.json` échoue), proposer d'ajouter la ligne `/.claude/deliver.local.json` au `.gitignore` du dépôt, diff montré, après accord.
 
 ## 7. Sessions de livraison : identité restreinte et bac à sable
 
@@ -102,7 +104,7 @@ Les trois premiers points se font par l'utilisateur sur GitHub : la session de s
        "filesystem": {
          "denyRead": ["~/.config/gh", "~/.ssh", "~/.git-credentials"],
          "allowWrite": ["<racine>/.git"],
-         "denyWrite": ["<racine>/.git/hooks", "<racine>/.git/config"]
+         "denyWrite": ["<racine>/.git/hooks", "<racine>/.git/config", "~/.config/deliver"]
        },
        "network": { "allowedDomains": ["github.com", "api.github.com"] }
      },
@@ -113,7 +115,7 @@ Les trois premiers points se font par l'utilisateur sur GitHub : la session de s
          "Edit(//<racine>/.claude/deliver.json)", "Edit(//<racine>/.claude/deliver.local.json)", "Edit(//<racine>/.claude/settings*.json)",
          "Edit(//<racine>/.claude/worktrees/*/.claude/settings*.json)", "Edit(//<racine>/.claude/worktrees/*/.mcp.json)",
          "Edit(//<racine>/.git/hooks/**)", "Edit(//<racine>/.git/config)",
-         "Edit(~/.claude/settings.json)", "Edit(~/.bashrc)", "Edit(~/.zshrc)", "Edit(~/.profile)", "Edit(~/.gitconfig)"
+         "Edit(~/.config/deliver/**)", "Edit(~/.claude/settings.json)", "Edit(~/.bashrc)", "Edit(~/.zshrc)", "Edit(~/.profile)", "Edit(~/.gitconfig)"
        ]
      }
    }
@@ -142,7 +144,7 @@ Les trois premiers points se font par l'utilisateur sur GitHub : la session de s
 
 Proposer d'ajouter à `permissions.allow` :
 
-- `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-tick *)`, `Bash(deliver-stop)`, `Bash(deliver-stop --check)` (jamais `Bash(deliver-stop *)` : lever la pause, `--resume`, revient à l'humain), `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-captures *)`, `Bash(deliver-memory *)`, `Bash(deliver-board *)`, `Bash(deliver-session *)` ;
+- `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-tick *)`, `Bash(deliver-stop)`, `Bash(deliver-stop --check)` (jamais `Bash(deliver-stop *)` : lever la pause, `--resume`, revient à l'humain), `Bash(deliver-pause status)` (jamais `Bash(deliver-pause *)` : mettre en pause ou reprendre la machine revient à l'humain ; ni `Bash(deliver-repos *)`, `deliver-repos remove` désinscrit un dépôt), `Bash(deliver-repos list)`, `Bash(deliver-repos add)`, `Bash(deliver-inbox list)`, `Bash(deliver-collect *)`, `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-captures *)`, `Bash(deliver-memory *)`, `Bash(deliver-board *)`, `Bash(deliver-session *)` ;
 - `Bash(gh issue view *)`, `Bash(gh issue comment *)`, `Bash(gh issue list *)`, `Bash(gh pr create *)`, `Bash(gh pr view *)`, `Bash(gh pr list *)` : seulement ce que les sessions lancent elles-mêmes ; jamais `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)`, trop larges (les appels au board passent par les exécutables `deliver-*`) ;
 - `Bash(claude agents *)`, `Bash(claude --version)` ;
 - si l'utilisateur le veut, les exécutables qu'appellent les commandes du projet (`Bash(<outil> *)`).
@@ -153,4 +155,4 @@ Fusionner avec le fichier existant sans rien retirer ni réordonner (entrées d�
 
 ## 9. Fin
 
-Résumé court : board (propriétaire, numéro, champ), colonnes par rôle, commandes configurées, réglages locaux de la boucle, sessions de livraison (compte machine, bac à sable, résultat de l'essai, ou « non restreintes »), fichiers écrits ou laissés tels quels. Puis l'étape suivante : `/deliver:auto` pour livrer les issues de la colonne du rôle `ready`, ou `/deliver:manual #N` pour une seule issue.
+Résumé court : board (propriétaire, numéro, champ), colonnes par rôle, commandes configurées, configuration de la machine (rythme, plafond global) et dépôts suivis, réglages locaux de la boucle, sessions de livraison (compte machine, bac à sable, résultat de l'essai, ou « non restreintes »), fichiers écrits ou laissés tels quels. Puis l'étape suivante : `/deliver:auto` pour livrer les issues de la colonne du rôle `ready`, ou `/deliver:manual #N` pour une seule issue.

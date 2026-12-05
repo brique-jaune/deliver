@@ -42,20 +42,35 @@ Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la 
 ## Commandes
 
 - `/deliver:setup` : configure le dépôt courant (board, rôle de chaque colonne, commandes du projet, conventions, sessions de livraison restreintes, permissions). Interactif, rejouable : chaque question propose la valeur actuelle, rien n'est écrit sans accord.
-- `/deliver:config` : affiche la configuration effective du dépôt courant, une ligne par valeur avec son origine (`dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`). Lecture seule.
+- `/deliver:config` : affiche la configuration effective du dépôt courant et celle de la machine, une ligne par valeur avec son origine (`dépôt`, `local`, `machine`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`), et les clés ignorées. Lecture seule.
 - `/deliver:prepare <#issue>` : réécrit l'issue en ticket prêt à livrer (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et pose dans un commentaire de l'issue (`<!-- deliver:questions -->`) les questions dont seul l'humain a la réponse ; à relancer après les réponses, qu'il intègre au ticket. Lecture seule du dépôt, ne touche pas au board et refuse une issue « prête » ou « en cours », que la boucle prendrait pendant la préparation : passer l'issue dans la colonne « prête » reste un geste humain. Interactif : `gh issue edit` demande l'autorisation, il n'a pas d'entrée dans les permissions ci-dessous.
 - `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avant la PR, un test E2E, confié à un agent de test s'il y en a un parmi les agents disponibles (sinon `general-purpose`), peuple la base de l'environnement du worktree avec les données que demande la fonctionnalité, essaie chaque acceptance criterion comme un utilisateur, corrige les écarts en 2 tours au plus (correction, rejeu, relecture ; seuls les points majeurs relancent un tour, les mineurs vont dans le rapport) et poste le tableau des essais (critère, procédure, résultat, conformité) dans un commentaire de l'issue (`<!-- deliver:e2e -->`), avec, si la livraison change l'interface, les captures qui le prouvent dans une section dépliable (aucune pour une refacto ou un ajout côté serveur) ; un écart insoluble passe par un humain. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
-- `/deliver:auto [tick | stop | resume]` : vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval> /deliver:auto tick`. Chaque passage lance `deliver-tick`. Refuse de démarrer tant qu'un arrêt d'urgence est en cours. `stop` est l'arrêt d'urgence, `resume` le lève (voir « Arrêt d'urgence »).
+- `/deliver:auto [tick | stop | pause | resume]` : inscrit le dépôt courant dans le registre de la machine, vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval de la machine> /deliver:auto tick`. Chaque passage lance `deliver-tick`, le worker de la machine, qui suit tous les dépôts inscrits (voir « Une boucle par machine ») ; `tick` marche depuis n'importe quel dossier. Refuse de démarrer tant que la machine est en pause. `stop` est l'arrêt d'urgence du dépôt courant, `pause` met toute la machine en pause, `resume` lève l'une et l'autre (voir « Arrêt d'urgence »).
 - `/deliver:memory [--auto]` : trie la mémoire des livraisons (voir plus bas) : fusionne les doublons, retire les notes périmées ou déjà écrites ailleurs, ramène chaque note à des pointeurs, et propose de faire passer les leçons stables dans les conventions du dépôt. Lecture seule du dépôt : une proposition se livre par une issue ou `/deliver:manual`. Interactif ; la boucle le lance seule avec `--auto` tous les `memory.tidyDays` jours.
 
 Toutes, sauf `/deliver:setup`, refusent de démarrer sans configuration valide et renvoient vers `/deliver:setup`.
 
+## Une boucle par machine
+
+Une seule boucle par machine suit tous les dépôts configurés et leurs boards, et livre leurs issues en parallèle sous un plafond commun. Chaque issue reste livrée dans son propre dépôt, avec sa configuration, ses conventions et ses worktrees.
+
+- **Registre** : `~/.config/deliver/repos` (`$XDG_CONFIG_HOME` s'il est posé), une ligne par dépôt, `<chemin du dépôt principal><TAB><owner>/<repo>`. `/deliver:setup`, `/deliver:auto` et `deliver-tick` lancés dans un dépôt qui a un `.claude/deliver.json` l'inscrivent ; `deliver-repos list` dit quels dépôts sont suivis, `deliver-repos remove [<chemin> | <owner>/<repo>]` en désinscrit un. Un dépôt est suivi s'il est inscrit et que son dépôt principal a un `.claude/deliver.json` valide : sans fichier, il est ignoré (c'est la façon de ne pas le suivre) ; fichier invalide, chemin absent ou plus un dépôt Git : ignoré et signalé à chaque passage. Le nom est lu à l'inscription : après un renommage ou un transfert du dépôt, `deliver-repos add` (ou `/deliver:auto`) le relit.
+- **Configuration de la machine** : `~/.config/deliver/config.json`, facultative, `{"loop": {"interval": "5m", "maxParallel": 2}}` : rythme de la boucle (défaut `5m`) et plafond **global** de sessions de livraison sur la machine, tous dépôts confondus (défaut 2). `AUTO_DELIVER_MAX` impose le plafond global. `deliver-config machine [<filtre>]` lit ces valeurs, `deliver-config path --machine` donne le chemin ; `/deliver:setup` les écrit.
+- **Inbox** : `~/.local/state/deliver/inbox/` (`$XDG_STATE_HOME` s'il est posé), un fichier par issue à examiner, `<owner>__<repo>__<N>` en minuscules : deux signaux sur la même issue retombent sur le même fichier. Le board reste la vérité : l'inbox dit seulement « telle issue de tel dépôt est à examiner », et le worker ne décide jamais sur son contenu. Vider l'inbox ne perd rien, le balayage suivant la remplit à nouveau. Une source de travail y dépose par `deliver-inbox add <owner>/<repo> <N> <source> [<colonne>]` ; `deliver-inbox list` la montre.
+- **Balayage** (`deliver-collect boards`, lancé par chaque passage) : une lecture paginée par board distinct, filtrée côté serveur sur les dépôts suivis qui pointent dessus (`repo:a/x,b/y`). Il dépose chaque issue ouverte d'un dépôt suivi dont la colonne a un rôle actif (`ready`, `inProgress`, `needsHuman`, `inReview`), et chaque issue de la colonne `done` qui a encore un worktree `deliver-<N>`.
+- **Worker** (`deliver-tick`) : un passage à la fois sur la machine (verrou `~/.local/state/deliver/worker.lock`) ; balayage, une seule lecture de `claude agents --json`, puis le tri de chaque dépôt sous son verrou (`auto-deliver.lock`, inchangé : un dépôt dont le verrou est tenu ailleurs garde ses issues pour le passage suivant), avec les mêmes règles qu'avant. Seule la colonne lue par le balayage de ce passage est crue ; une issue déposée par une autre source voit sa colonne relue dans le board avant toute action. Les lancements se font sous le plafond global et sous celui du dépôt s'il est réglé (`loop.maxParallel` de `.claude/deliver.local.json`), tour à tour entre les dépôts, plus petit numéro d'abord dans chacun, en commençant à chaque passage par le dépôt qui suit celui qui a lancé en dernier. Les sessions de tous les dépôts inscrits comptent sous le plafond global. Un signal reçu pendant le passage est traité dans le même passage, après le reste. Puis le ménage de chaque dépôt. Chaque ligne du compte rendu est préfixée de son dépôt (`acme/widgets#12 lancée (session …)`).
+- **Sessions** : `deliver <repo>#N` (nom du dépôt sans propriétaire), pour les distinguer d'un dépôt à l'autre dans `claude agents` et Remote Control ; l'ancien nom `deliver #N` reste reconnu dans son dépôt.
+
 ## Arrêt d'urgence
 
-Arrêter la boucle (fermer sa session, supprimer sa tâche planifiée) n'arrête pas les livraisons déjà lancées : elles continuent, poussent et ouvrent leur PR. Une seule commande coupe tout : `/deliver:auto stop`, qui lance `deliver-stop`.
+Arrêter la boucle (fermer sa session, supprimer sa tâche planifiée) n'arrête pas les livraisons déjà lancées : elles continuent, poussent et ouvrent leur PR.
 
-1. Il pose le fichier de pause `<git-common-dir>/deliver.paused` (`.git/deliver.paused` du dépôt principal), qui contient l'heure de la pose, puis les issues que l'arrêt n'a pas encore pu rendre (voir plus bas). Tant qu'il existe, chaque passage de `deliver-tick` sort aussitôt en une ligne (« boucle en pause depuis … »), sans lancer, reprendre ni arrêter de session, ni faire le ménage, quel que soit son lanceur (`/loop`, cron, timer, passage à la main), même avec une configuration invalide. `touch` coupe ; `rm` reprend, sans rien vérifier.
-2. Il arrête (`claude stop`) toutes les sessions de livraison en arrière-plan de ce dépôt (celles d'une livraison : `cwd` dans un worktree `deliver-*`, ou nom `deliver #…` ; une autre session du dépôt n'est pas touchée), `busy` comprises : une première fois aussitôt, une seconde fois après avoir attendu (au plus une minute) la fin d'un passage en cours, qui a pu en lancer une. Une session d'un autre dépôt n'est jamais touchée. Restent ouvertes, et signalées : une session interactive (un humain y travaille, et ce peut être celle qui lance la commande) et une session au repos dont l'issue est déjà dans la colonne « besoin d'un humain » (elle ne fait rien, et sa reprise gardera sa conversation), d'après la dernière lecture réussie du board ; si le board ne peut pas être lu, la colonne est inconnue et elle est arrêtée aussi. Une session dont l'arrêt échoue au premier balayage est réessayée au second ; si elle refuse encore, elle est signalée (« à arrêter à la main (claude stop <id>) ») et son issue notée.
+**Pause de la machine** : `/deliver:auto pause` (`deliver-pause on`) pose `~/.local/state/deliver/paused` ; tant qu'il existe, chaque passage du worker sort aussitôt en une ligne (« machine en pause depuis … »), même au milieu d'un passage, sans rien lancer, reprendre ni arrêter dans aucun dépôt. Les sessions déjà lancées continuent. `/deliver:auto resume` (`deliver-pause off`) la lève ; `deliver-pause status` la lit. Le hook refuse `deliver-pause on` et `off` aux sessions de livraison.
+
+**Arrêt d'urgence d'un dépôt** : `/deliver:auto stop`, qui lance `deliver-stop`, coupe les livraisons du dépôt courant ; les autres dépôts continuent.
+
+1. Il pose le fichier de pause `<git-common-dir>/deliver.paused` (`.git/deliver.paused` du dépôt principal), qui contient l'heure de la pose, puis les issues que l'arrêt n'a pas encore pu rendre (voir plus bas). Tant qu'il existe, chaque passage de `deliver-tick` le dit en une ligne (« <dépôt> : boucle en pause depuis … ») et ne lance, ne reprend ni n'arrête de session dans ce dépôt, ni n'y fait le ménage, quel que soit son lanceur (`/loop`, cron, timer, passage à la main), même avec une configuration invalide ; ses éléments de l'inbox sont supprimés. `touch` coupe ; `rm` reprend, sans rien vérifier.
+2. Il arrête (`claude stop`) toutes les sessions de livraison en arrière-plan de ce dépôt (celles d'une livraison : `cwd` dans un worktree `deliver-*`, ou nom `deliver <repo>#…` ou `deliver #…` ; une autre session du dépôt n'est pas touchée), `busy` comprises : une première fois aussitôt, une seconde fois après avoir attendu (au plus une minute) la fin d'un passage en cours, qui a pu en lancer une. Une session d'un autre dépôt n'est jamais touchée. Restent ouvertes, et signalées : une session interactive (un humain y travaille, et ce peut être celle qui lance la commande) et une session au repos dont l'issue est déjà dans la colonne « besoin d'un humain » (elle ne fait rien, et sa reprise gardera sa conversation), d'après la dernière lecture réussie du board ; si le board ne peut pas être lu, la colonne est inconnue et elle est arrêtée aussi. Une session dont l'arrêt échoue au premier balayage est réessayée au second ; si elle refuse encore, elle est signalée (« à arrêter à la main (claude stop <id>) ») et son issue notée.
 3. Il remet dans la colonne « besoin d'un humain » chaque issue coupée qui était « en cours » ou « prête », avec un commentaire `<!-- deliver:stopped -->` qui dit comment la relancer. Il y met aussi, en attente, chaque issue « en cours » dont le worktree `deliver-<N>` n'a plus de session (le premier passage après la reprise la relancerait seul), avec le même repère `<!-- deliver:stopped -->`, dans un commentaire qui dit qu'elle a été mise en attente ; mais seulement si la liste des sessions et les colonnes, relues après l'attente, sont sûres : sinon (passage qui tient encore le verrou après l'attente, seconde lecture des sessions ou du board en échec), elles sont notées (voir plus bas). Une issue coupée en plein travail dans une autre colonne garde sa colonne et reçoit le commentaire.
 4. Il liste ce qui reste en place : chaque worktree `deliver-*`, sa branche et sa PR ouverte. Rien n'est supprimé, rien n'est poussé.
 
@@ -69,7 +84,7 @@ Dernier recours, si une session échappe à tout (arrêt en échec, processus ho
 
 ## Configuration : `.claude/deliver.json`
 
-Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal. La variable `DELIVER_CONFIG` impose un autre fichier.
+Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la racine du dépôt principal. La variable `DELIVER_CONFIG` impose un autre fichier, sauf pour le worker `deliver-tick`, qui lit toujours celui du dépôt principal de chaque dépôt inscrit.
 
 ```json
 {
@@ -81,7 +96,7 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
     "inReview": "In review",
     "done": "Done"
   },
-  "loop": { "interval": "5m", "maxParallel": 2, "stallMinutes": 45 },
+  "loop": { "stallMinutes": 45 },
   "commands": {
     "worktreeSetup": "make setup",
     "resume": "make start",
@@ -109,8 +124,6 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `statuses.needsHuman` | oui | | colonne « besoin d'une intervention » |
 | `statuses.inReview` | oui | | colonne « PR prête, à tester puis fusionner » |
 | `statuses.done` | oui | | colonne « terminé », qui déclenche le ménage du worktree |
-| `loop.interval` | non | `5m` | intervalle de `/loop` (`\d+[smhd]`) |
-| `loop.maxParallel` | non | `2` | nombre maximal de livraisons actives |
 | `loop.stallMinutes` | non | `45` | minutes sans activité avant qu'une session soit déclarée bloquée |
 | `memory.tidyDays` | non | `7` | jours entre deux tris de la mémoire des livraisons lancés par la boucle, de 1 à 3650 |
 | `commands.verify` | oui | | vérification complète avant la PR |
@@ -126,12 +139,14 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `branchPrefixes` | non | `["feat", "fix", "chore", "docs", "refactor"]` | préfixes de branche permis (`type/sujet-court`) |
 | `language` | non | `fr` | langue des textes ; seul `fr` existe |
 
+`loop.interval` et `loop.maxParallel` ne se lisent plus dans ce fichier : le rythme et le plafond global dépendent de la machine (voir « Une boucle par machine »). Présents, ils sont ignorés et signalés par un avertissement de `deliver-config check` et `show`, sans erreur ; `/deliver:setup` propose de les retirer.
+
 ### Réglages locaux : `.claude/deliver.local.json`
 
-Chaque utilisateur peut régler la boucle pour sa machine sans toucher au fichier versionné : `.claude/deliver.local.json`, à la racine du dépôt principal, jamais commité (à ajouter au `.gitignore` du dépôt cible). Deux clés s'y règlent : `loop`, dont chaque valeur donnée remplace celle de `.claude/deliver.json` (les autres restent celles du fichier partagé ou les défauts), et `session`, qui ne se règle qu'ici (voir plus bas).
+Chaque utilisateur peut régler un dépôt pour sa machine sans toucher au fichier versionné : `.claude/deliver.local.json`, à la racine du dépôt principal, jamais commité (à ajouter au `.gitignore` du dépôt cible). Deux clés s'y règlent : `loop`, avec `maxParallel` (un plafond propre au dépôt, en plus du plafond global, qui ne compte que s'il est réglé) et `stallMinutes` (qui remplace celui de `.claude/deliver.json`), et `session`, qui ne se règle qu'ici (voir plus bas). Un `loop.interval` y est ignoré, avec un avertissement.
 
 ```json
-{ "loop": { "interval": "2m", "maxParallel": 4 } }
+{ "loop": { "maxParallel": 1, "stallMinutes": 60 } }
 ```
 
 Il est lu depuis le dépôt principal même dans un worktree ; la variable `DELIVER_LOCAL_CONFIG` impose un autre fichier. Ses valeurs suivent les règles du tableau ci-dessus ; une autre clé que `loop` et `session`, ou une clé inconnue dans l'une d'elles, est refusée, comme une clé `session` dans `.claude/deliver.json`. `deliver-config check` le nomme quand il existe, `deliver-config path --local` donne son chemin.
@@ -188,10 +203,14 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 
 | Exécutable | Rôle |
 |---|---|
-| `deliver-config check \| get <filtre jq> \| show \| path [--local]` | valide la configuration et les réglages locaux (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. »), lit une valeur avec les réglages locaux et les défauts appliqués, liste chaque valeur effective avec son origine, donne le fichier lu (`--local` : celui des réglages locaux) |
+| `deliver-config check \| get <filtre jq> \| show \| machine [<filtre jq>] \| path [--local \| --machine]` | valide la configuration, les réglages locaux et la configuration de la machine (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. » ; les clés ignorées en avertissement), lit une valeur avec les réglages locaux et les défauts appliqués, liste chaque valeur effective avec son origine, lit une valeur de la machine, donne le fichier lu (`--local` : celui des réglages locaux, `--machine` : celui de la machine) |
 | `deliver-run <nom> [arguments…]` | lance une commande du projet |
-| `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), tri de la mémoire des livraisons quand il est dû, compte rendu d'une ligne par issue, puis ménage |
-| `deliver-stop` | arrêt d'urgence : pose la pause, arrête les sessions de livraison du dépôt, rend les issues coupées à l'humain, liste ce qui reste en place |
+| `deliver-tick [--dry-run]` | un passage du worker de la machine, depuis n'importe quel dossier : balayage des boards, puis pour chaque dépôt suivi tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), tri de la mémoire des livraisons quand il est dû, compte rendu d'une ligne par issue préfixée de son dépôt, puis ménage. `--dry-run` travaille sur une copie de l'inbox et ne change ni l'inbox, ni le registre, ni le board, ni aucune session (seuls les fichiers de verrou sont ouverts) |
+| `deliver-repos add [<chemin>] \| remove [<chemin> \| <owner>/<repo>] \| list` | registre des dépôts de la machine : inscrit le dépôt (ou relit son nom), le désinscrit, liste chaque dépôt inscrit et son état (suivi, non suivi, ignoré et pourquoi) |
+| `deliver-inbox add <owner>/<repo> <N> <source> [<colonne>] \| list` | dépose une issue à examiner dans l'inbox de la machine (la colonne n'est qu'une indication, jamais crue), liste l'inbox |
+| `deliver-collect boards` | balaie une fois chaque board des dépôts suivis et dépose dans l'inbox les issues à examiner (code 1 si un board n'a pas pu être lu) |
+| `deliver-pause on \| off \| status` | met la machine en pause, la lève, ou dit si elle l'est (code 1 et une ligne quand elle l'est) |
+| `deliver-stop` | arrêt d'urgence du dépôt courant : pose sa pause, arrête ses sessions de livraison, rend les issues coupées à l'humain, liste ce qui reste en place |
 | `deliver-stop --check` | code 1 et une ligne (depuis quand, comment reprendre) si la boucle est en pause, 0 sans rien dire sinon |
 | `deliver-stop --resume` | retire la pause, sauf s'il reste des issues notées par l'arrêt (code 1, issues nommées) |
 | `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur l'issue, en l'ajoutant au board au besoin |
@@ -225,6 +244,11 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
       "Bash(deliver-memory *)",
       "Bash(deliver-board *)",
       "Bash(deliver-session *)",
+      "Bash(deliver-pause status)",
+      "Bash(deliver-repos list)",
+      "Bash(deliver-repos add)",
+      "Bash(deliver-inbox list)",
+      "Bash(deliver-collect *)",
       "Bash(gh issue view *)",
       "Bash(gh issue comment *)",
       "Bash(gh issue list *)",
@@ -245,15 +269,15 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
 }
 ```
 
-Seules les commandes que les sessions lancent elles-mêmes y figurent : les appels à `gh project`, `gh api graphql`, `claude --bg` ou `claude stop` passent par les exécutables du plugin, déjà autorisés. Pas de `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)` : ils ouvriraient l'édition ou la suppression d'issues et de projets, ou toute l'API. Pas de `Bash(deliver-stop *)` non plus : `deliver-stop --resume` lève la pause, ce qui revient à l'humain.
+Seules les commandes que les sessions lancent elles-mêmes y figurent : les appels à `gh project`, `gh api graphql`, `claude --bg` ou `claude stop` passent par les exécutables du plugin, déjà autorisés. Pas de `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)` : ils ouvriraient l'édition ou la suppression d'issues et de projets, ou toute l'API. Pas de `Bash(deliver-stop *)` non plus : `deliver-stop --resume` lève la pause, ce qui revient à l'humain ; ni `Bash(deliver-pause *)` (mettre en pause ou reprendre la machine revient à l'humain), ni `Bash(deliver-repos *)` (`remove` désinscrit un dépôt), ni `Bash(deliver-inbox *)` (une session n'a pas à déposer dans l'inbox). La configuration de la machine (`~/.config/deliver/`) est refusée en écriture aux sessions de livraison restreintes.
 
-`/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé, miroir ou de suppression de branche distante (abréviations et grappes d'options courtes comprises, `-fu` par exemple), `git reset --hard` et ses abréviations, `git clean -f` ou `--force`, `gh pr merge`, même avec des options entre `pr` et `merge`, et la levée de la pause d'un arrêt d'urgence (`deliver-stop --resume`, `rm` de `deliver.paused`).
+`/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé, miroir ou de suppression de branche distante (abréviations et grappes d'options courtes comprises, `-fu` par exemple), `git reset --hard` et ses abréviations, `git clean -f` ou `--force`, `gh pr merge`, même avec des options entre `pr` et `merge`, la levée de la pause d'un arrêt d'urgence (`deliver-stop --resume`, `rm` de `deliver.paused`), la pause et la reprise de la machine (`deliver-pause on` ou `off`, `rm` de `deliver/paused`) et la désinscription d'un dépôt (`deliver-repos remove`).
 
 Ces filtres ne reconnaissent que des formes de commandes : une session détournée les contourne (`gh api` vers l'API de fusion, par exemple). Ce qui l'en empêche vraiment, c'est l'identité restreinte et l'isolation de la clé `session`, avec les règles du dépôt que guide `/deliver:setup`.
 
 ## État
 
-Le plugin ne garde rien chez lui. L'état durable d'une livraison est la colonne de son issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), fichier de pause `<git-common-dir>/deliver.paused` (arrêt d'urgence), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:stopped -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Avec la clé `session`, le fichier de réglages des sessions de livraison vit dans `${XDG_STATE_HOME:-~/.local/state}/deliver/`, hors du dépôt, réécrit à chaque passage qui lance une session. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
+Le plugin ne garde rien chez lui. L'état durable d'une livraison est la colonne de son issue dans le board. La machine garde le registre et sa configuration dans `${XDG_CONFIG_HOME:-~/.config}/deliver/` (`repos`, `config.json`), et dans `${XDG_STATE_HOME:-~/.local/state}/deliver/` l'inbox (`inbox/`, éléments en cours de traitement dans `inbox/processing/`, remis dans l'inbox au passage suivant si un passage s'interrompt), le verrou du worker (`worker.lock`), la pause de la machine (`paused`) et le dernier dépôt servi (`turn`), tous jetables sauf le registre. L'état local d'un dépôt reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), fichier de pause `<git-common-dir>/deliver.paused` (arrêt d'urgence), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:stopped -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Avec la clé `session`, le fichier de réglages des sessions de livraison vit dans `${XDG_STATE_HOME:-~/.local/state}/deliver/`, hors du dépôt, réécrit à chaque passage qui lance une session. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
 
 ### Mémoire des livraisons
 
@@ -261,7 +285,7 @@ Ce qu'une livraison apprend sur le dépôt et qu'on ne peut relire nulle part ai
 
 - `/deliver:manual` lit l'index au cadrage, puis le détail des seules notes du sujet ; avant son rapport, à chaque livraison et à chaque retouche après la PR, il note ce qu'il aurait voulu savoir avant de commencer, en pointeurs (`chemin:ligne`, `#N`, PR, commande), jamais en copie.
 - Plafonds, tenus par `deliver-memory write` : 30 notes, résumé de 150 caractères, note de 1 500 octets. Mémoire pleine : la leçon rejoint une note proche, ou attend le tri.
-- `/deliver:memory` trie : à la main, ou par la boucle tous les `memory.tidyDays` jours (session `deliver memory` en arrière-plan dans le dépôt principal, qui occupe une place sous `loop.maxParallel` et passe avant les issues à lancer).
+- `/deliver:memory` trie : à la main, ou par la boucle tous les `memory.tidyDays` jours (session `deliver memory` en arrière-plan dans le dépôt principal, qui occupe une place sous le plafond global et celui du dépôt, et passe avant les issues de ce dépôt à lancer).
 
 ## Développement
 

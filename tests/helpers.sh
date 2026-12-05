@@ -26,6 +26,7 @@ setup_repo() {
     export STUB_DIR="$SANDBOX/stubs"
     export STUB_LOG="$SANDBOX/stub.log"
     export XDG_STATE_HOME="$SANDBOX/state"
+    export XDG_CONFIG_HOME="$SANDBOX/config"
     unset DELIVER_CONFIG AUTO_DELIVER_LOCK_HELD AUTO_DELIVER_MAX AUTO_DELIVER_STALL_MINUTES
     CONFIG="$SANDBOX/main/.claude/deliver.json"
     write_config
