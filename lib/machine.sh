@@ -203,11 +203,11 @@ tracked_repos() {
     while IFS=$'\t' read -r path name; do
         [ -n "$path" ] || continue
         if [ ! -d "$path" ]; then
-            echo "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier" >&2
+            echo "$name ignoré : dépôt absent ($path), deliver-repos remove $path pour l'oublier" >&2
             continue
         fi
         if ! is_git_repo "$path"; then
-            echo "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $name pour l'oublier" >&2
+            echo "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $path pour l'oublier" >&2
             continue
         fi
         [ -f "$path/.claude/deliver.json" ] || continue
@@ -409,8 +409,8 @@ collect_boards() {
         while IFS=$'\t' read -r repo_path repo_name; do
             [ -n "$repo_path" ] || continue
             check_repo_name "$repo_path" "$repo_name"
-        done <<< "$(jq -r --argjson items "$items" '([$items[].repo | ascii_downcase]) as $seen
-            | .repos[] | select((.name | ascii_downcase) as $name | $seen | index($name) | not) | "\(.path)\t\(.name)"' <<< "$board")"
+        done <<< "$(jq -r --argjson board "$board" '([.[].repo | ascii_downcase]) as $seen
+            | $board.repos[] | select((.name | ascii_downcase) as $name | $seen | index($name) | not) | "\(.path)\t\(.name)"' <<< "$items")"
         jq -r --argjson board "$board" "
             (\$board.repos | map({key: (.name | ascii_downcase), value: .}) | from_entries) as \$repos
             | .[] | . as \$item | \$repos[.repo | ascii_downcase] as \$repo

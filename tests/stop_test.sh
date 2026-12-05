@@ -843,7 +843,7 @@ test_check_fails_during_pause() {
     output=$("$STOP" --check 2>&1) || code=$?
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z" "message"
-    assert_contains "$output" "Pour reprendre : deliver-stop --resume dans ce dépôt" "consigne"
+    assert_contains "$output" "Pour reprendre : deliver-stop --resume dans $SANDBOX/main, ou rm" "consigne"
     assert_not_contains "$output" "/deliver:auto resume" "pas la levée de la machine"
     assert_contains "$output" "rm $(pause_path)" "autre consigne"
 }

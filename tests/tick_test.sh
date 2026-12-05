@@ -727,7 +727,7 @@ test_paused_loop_does_nothing() {
     transcript_aged a1 50
     output=$("$TICK") || code=$?
     assert_eq "0" "$code" "code de sortie"
-    assert_eq "acme/widgets : boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : deliver-stop --resume dans ce dépôt, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
+    assert_eq "acme/widgets : boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : deliver-stop --resume dans $SANDBOX/main, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
     assert_not_contains "$(stub_log)" "gh api" "board non lu"
     assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
     assert_eq "1" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-69)" "aucun ménage"
@@ -1544,7 +1544,7 @@ test_missing_repository_is_reported() {
     printf '%s\t%s\n' "$SANDBOX/gone" "globex/gone" >> "$XDG_CONFIG_HOME/deliver/repos"
     issues 68
     output=$("$TICK")
-    assert_contains "$output" "globex/gone ignoré : dépôt absent ($SANDBOX/gone), deliver-repos remove globex/gone pour l'oublier" "dépôt absent"
+    assert_contains "$output" "globex/gone ignoré : dépôt absent ($SANDBOX/gone), deliver-repos remove $SANDBOX/gone pour l'oublier" "dépôt absent"
     assert_contains "$output" "acme/widgets#68 lancée" "l'autre dépôt livre"
 }
 
@@ -1894,6 +1894,7 @@ test_second_clone_in_the_registry_is_skipped() {
     output=$("$TICK")
     assert_contains "$output" "acme/widgets ignoré pour $SANDBOX/main : déjà inscrit pour un autre chemin" "second clone signalé"
     assert_eq "1" "$(grep -c -- '--remote-control deliver widgets#68 ' "$STUB_LOG")" "lancée une fois"
+    assert_contains "$(grep -- '--remote-control deliver widgets#68 ' "$STUB_LOG")" "@$SANDBOX/other" "dans le premier clone inscrit"
 }
 
 test_cleanup_runs_once_the_lock_is_released() {

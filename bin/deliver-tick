@@ -112,19 +112,21 @@ while IFS=$'\t' read -r path name; do
     [ -n "$path" ] || continue
     # A registry written before one clone per repository was enforced: the
     # first path keeps the name, a second one would never be triaged.
+    if [ ! -d "$path" ]; then
+        report "$name ignoré : dépôt absent ($path), deliver-repos remove $path pour l'oublier"
+        continue
+    fi
+    if ! is_git_repo "$path" || ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || [ -z "$common" ]; then
+        report "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $path pour l'oublier"
+        continue
+    fi
+    # The first clone found keeps the name (see the check above for the
+    # missing ones, which keep nothing).
     if [[ "$registered_names" == *" $(lowercase "$name") "* ]]; then
         report "$name ignoré pour $path : déjà inscrit pour un autre chemin, un seul clone par dépôt GitHub (deliver-repos remove $path)"
         continue
     fi
     registered_names="$registered_names$(lowercase "$name") "
-    if [ ! -d "$path" ]; then
-        report "$name ignoré : dépôt absent ($path), deliver-repos remove $name pour l'oublier"
-        continue
-    fi
-    if ! is_git_repo "$path" || ! common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2> /dev/null 9>&-) || [ -z "$common" ]; then
-        report "$name ignoré : $path n'est pas un dépôt Git, deliver-repos remove $name pour l'oublier"
-        continue
-    fi
     if [ ! -f "$path/.claude/deliver.json" ]; then
         add_repo "$path" "$name" "$common" "{}" ignored
         continue
@@ -157,7 +159,8 @@ count_ok() {
     echo "$count"
 }
 
-# Said only when no registered repository was reported either.
+# Said unless a repository was skipped for its invalid configuration, which
+# says what to fix.
 if [ "$(count_ok ok paused)" -eq 0 ] && [ "$invalid" -eq 0 ]; then
     report "aucun dépôt suivi : lance /deliver:auto dans un dépôt configuré pour l'inscrire ($(registry_file))."
     exit 0

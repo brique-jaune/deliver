@@ -363,7 +363,7 @@ pause_notice() {
     if [ -n "$pending" ]; then
         echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Des issues coupées par l'arrêt d'urgence attendent d'être rendues à l'humain (${pending% }) : relance deliver-stop, qui les rend, avant de reprendre par deliver-stop --resume."
     else
-        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : deliver-stop --resume dans ce dépôt, ou rm $file."
+        echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : deliver-stop --resume dans $(dirname "$(dirname "$file")"), ou rm $file."
     fi
 }
 
