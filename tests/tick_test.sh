@@ -878,4 +878,125 @@ test_review_read_failure_is_reported() {
     assert_not_contains "$(stub_log)" "claude --bg" "aucune relance"
 }
 
+write_local() {
+    printf '%s\n' "$1" > "$SANDBOX/main/.claude/deliver.local.json"
+}
+
+session_settings_file() {
+    echo "$SANDBOX/main/.git/deliver-session/settings.json"
+}
+
+test_delivery_session_gets_its_token_and_settings_by_file() {
+    local output file
+    write_local '{"session": {"tokenCommand": "pwd > \"$STUB_DIR/token.pwd\"; printf \"tok-123\\nignored\\n\"", "settings": {"sandbox": {"enabled": true}, "env": {"FOO": "1"}}}}'
+    file=$(session_settings_file)
+    issues 68
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver #68 --permission-mode auto --remote-control deliver #68 /deliver:manual --auto #68 @$SANDBOX/main" "lancement avec les réglages"
+    assert_not_contains "$(stub_log)" "tok-123" "jeton absent des arguments"
+    assert_eq "$SANDBOX/main" "$(cat "$STUB_DIR/token.pwd")" "commande lancée à la racine du dépôt principal"
+    assert_eq "tok-123" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
+    assert_eq "tok-123" "$(jq -r .env.GITHUB_TOKEN "$file")" "jeton pour les autres outils"
+    assert_eq "1" "$(jq -r .env.FOO "$file")" "env des réglages gardé"
+    assert_eq "true" "$(jq -r .sandbox.enabled "$file")" "réglages"
+    assert_eq "4" "$(jq -r .env.GIT_CONFIG_COUNT "$file")" "réglages de git"
+    assert_eq "credential.helper= credential.helper=!gh auth git-credential url.https://github.com/.insteadOf=git@github.com: url.https://github.com/.insteadOf=ssh://git@github.com/" \
+        "$(jq -r '[range(4) as $i | "\(.env["GIT_CONFIG_KEY_\($i)"])=\(.env["GIT_CONFIG_VALUE_\($i)"])"] | join(" ")' "$file")" "git par HTTPS avec gh"
+    assert_eq "600" "$(stat -c %a "$file")" "fichier privé"
+    assert_eq "700" "$(stat -c %a "$(dirname "$file")")" "dossier privé"
+    assert_contains "$output" "#68 lancée" "compte rendu"
+}
+
+test_delivery_session_settings_without_token() {
+    local file
+    write_local '{"session": {"settings": {"sandbox": {"enabled": true}}}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver #68" "lancement avec les réglages"
+    assert_eq '{"sandbox":{"enabled":true}}' "$(jq -c . "$file")" "réglages seuls"
+}
+
+test_resumed_session_gets_the_settings_file() {
+    local worktree file
+    worktree=$(add_worktree deliver-68)
+    write_local '{"session": {"tokenCommand": "echo tok-456"}}'
+    file=$(session_settings_file)
+    issues 68
+    sessions "$(session a1 "$worktree" background idle blocked)"
+    transcript_aged a1 5
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "claude --bg --resume a1-full --settings $file -n deliver #68" "reprise avec les réglages"
+    assert_eq "tok-456" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
+}
+
+test_previous_settings_file_is_replaced() {
+    local file
+    write_local '{"session": {"tokenCommand": "echo tok-new"}}'
+    file=$(session_settings_file)
+    mkdir -p "$(dirname "$file")"
+    echo '{"env": {"GH_TOKEN": "tok-old", "STALE": "1"}}' > "$file"
+    chmod 644 "$file"
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "tok-new" "$(jq -r .env.GH_TOKEN "$file")" "nouveau jeton"
+    assert_eq "null" "$(jq -r .env.STALE "$file")" "ancien contenu retiré"
+    assert_eq "600" "$(stat -c %a "$file")" "fichier privé"
+}
+
+test_failing_token_command_launches_nothing() {
+    local output status
+    write_local '{"session": {"tokenCommand": "echo first >&2; echo trousseau verrouillé >&2; exit 3"}}'
+    issues 68 69
+    output=$("$TICK" 2>&1)
+    status=$?
+    assert_eq "1" "$status" "code de sortie"
+    assert_contains "$output" "passage arrêté : jeton des sessions illisible (session.tokenCommand : trousseau verrouillé)" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "statut inchangé"
+    assert_eq "" "$(ls "$SANDBOX/main/.git/deliver-session" 2> /dev/null)" "aucun fichier de réglages"
+}
+
+test_empty_token_launches_nothing() {
+    local output
+    write_local '{"session": {"tokenCommand": "true"}}'
+    issues 68
+    output=$("$TICK" 2>&1)
+    assert_contains "$output" "jeton des sessions illisible (session.tokenCommand : sortie vide)" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+}
+
+test_failing_token_command_stops_no_paused_session() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    write_local '{"session": {"tokenCommand": "exit 1"}}'
+    issues 68
+    sessions "$(session a1 "$worktree" background idle blocked)"
+    transcript_aged a1 5
+    output=$("$TICK" 2>&1)
+    assert_not_contains "$(stub_log)" "claude stop" "session gardée"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucune reprise"
+    assert_contains "$output" "jeton des sessions illisible (session.tokenCommand : code de sortie 1)" "compte rendu"
+}
+
+test_dry_run_reads_no_token() {
+    local output
+    write_local '{"session": {"tokenCommand": "touch \"$STUB_DIR/token.ran\"; echo tok"}}'
+    issues 68
+    output=$("$TICK" --dry-run)
+    [ ! -e "$STUB_DIR/token.ran" ] || fail "commande du jeton lancée à l'essai"
+    assert_eq "" "$(ls "$SANDBOX/main/.git/deliver-session" 2> /dev/null)" "aucun fichier de réglages"
+    assert_contains "$output" "[essai] #68 lancée" "compte rendu"
+}
+
+test_token_command_is_not_run_without_launch() {
+    local worktree
+    worktree=$(add_worktree deliver-68)
+    write_local '{"session": {"tokenCommand": "touch \"$STUB_DIR/token.ran\"; echo tok"}}'
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" background busy running)"
+    "$TICK" > /dev/null
+    [ ! -e "$STUB_DIR/token.ran" ] || fail "commande du jeton lancée sans lancement"
+}
+
 run_tests
