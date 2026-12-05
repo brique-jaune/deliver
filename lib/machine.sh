@@ -209,6 +209,23 @@ repo_config_json() {
     ) 9>&-
 }
 
+# The state of a registered repository ($1: the path of its main repository):
+# suivi, non suivi or ignoré, and why, in one line.
+registry_state() {
+    local path="$1" errors
+    if [ ! -d "$path" ]; then
+        echo "ignoré : dépôt absent"
+    elif ! is_git_repo "$path"; then
+        echo "ignoré : pas un dépôt Git"
+    elif [ ! -f "$path/.claude/deliver.json" ]; then
+        echo "non suivi : pas de .claude/deliver.json"
+    elif errors=$(repo_config_json "$path" 2>&1 > /dev/null); then
+        echo "suivi"
+    else
+        echo "ignoré : configuration invalide${errors:+ ($errors)}"
+    fi
+}
+
 # The repositories this machine follows: registered, and whose main repository
 # has a valid .claude/deliver.json. Prints one JSON object per line ({path,
 # name, config}); a missing path, a path that is no Git repository or an

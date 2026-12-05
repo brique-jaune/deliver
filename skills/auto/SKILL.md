@@ -54,7 +54,7 @@ Les livraisons partagent une mémoire du dépôt (`deliver-memory`), lue au cadr
 6. `deliver-status --check`. Un échec : s'arrêter en relayant son message (scope `project` manquant : `! gh auth refresh -s project` ; colonne absente : l'ajouter au champ de statut du board, ou relancer `/deliver:setup`).
 7. Un premier passage : `deliver-tick`, sortie relayée telle quelle.
 8. Lancer la boucle par le skill `loop`, avec pour argument `<intervalle> /deliver:auto tick`, où `<intervalle>` est la valeur de `deliver-config machine .loop.interval`. Cette session ne peut pas voir une boucle lancée dans une autre : deux boucles restent sans danger (un seul passage à la fois sur la machine), elles doublent seulement le rythme. Si une autre boucle tourne déjà, l'inscription suffisait.
-9. Une ligne pour finir : la boucle vit tant que cette session reste ouverte et suit tous les dépôts inscrits (`deliver-repos list`) ; `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe les livraisons de ce dépôt, `/deliver:auto stop --all` celles de tous les dépôts suivis, `/deliver:auto pause` met toute la machine en pause sans couper les sessions en cours.
+9. Une ligne pour finir : la boucle vit tant que cette session reste ouverte et suit tous les dépôts inscrits (`deliver-repos list`) ; `/deliver:status` donne la vue d'ensemble de la machine, `claude agents` liste les livraisons et `claude attach <id>` en ouvre une ; `/deliver:auto stop` coupe les livraisons de ce dépôt, `/deliver:auto stop --all` celles de tous les dépôts suivis, `/deliver:auto pause` met toute la machine en pause sans couper les sessions en cours.
 
 ## `tick` : un passage
 
