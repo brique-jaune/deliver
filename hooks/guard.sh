@@ -54,10 +54,15 @@ fi
 if matches "\bdeliver-repos\s+['\"]?remove['\"]?(?=\s|$|[;&|)])"; then
     block "désinscrire un dépôt de la machine revient à l'humain (deliver-repos remove)."
 fi
-# The system timer of the machine: only reading it is left (deliver-timer
-# check or status, systemctl status, crontab -l), whatever the tool.
-timer_files="(systemd/+user/+deliver-tick\b|\.local/+bin/+deliver-tick-run\b)"
-if matches "\bdeliver-timer\s+['\"]?(install|remove)['\"]?(?=\s|$|[;&|)])" \
+# The system timer of the machine and the keepalive of the WSL instance: only
+# reading them is left (deliver-timer check, status or wsl status, systemctl
+# status, crontab -l, schtasks /Query), whatever the tool. Any task of the
+# Windows scheduler counts: its names are the user's.
+timer_files="(systemd/+user/+deliver-tick\b|\.local/+bin/+deliver-tick-run\b|\.local/+bin/+deliver-wsl-keepalive\b)"
+if matches "\bdeliver-timer\s+(['\"]?wsl['\"]?\s+)?['\"]?(install|remove)['\"]?(?=\s|$|[;&|)])" \
+    || matches "(?i)\bschtasks(\.exe)?\b$segment\s[/-](create|delete|change|end|run)\b" \
+    || matches "(?i)\b(register|unregister|set|start|stop|disable|enable)-ScheduledTask\b" \
+    || matches "\b(pkill|killall)\b$segment\bdeliver-wsl-keepalive\b" \
     || matches "\bsystemctl\b$segment\b(disable|stop|mask|kill|enable|reenable|start|restart|try-restart|reload|reload-or-restart|edit|revert|link|preset|set-property)\b$segment\bdeliver-tick\b" \
     || matches "\b(rm|mv|cp|ln|truncate|unlink|tee|sed)\b$segment$timer_files|>\s*['\"]?\S*$timer_files" \
     || matches "(^|[;&|(]|\\$\\()\s*(sudo\s+)?(\S*/)?crontab\b(?!\s+-l\b)"; then

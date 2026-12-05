@@ -143,6 +143,23 @@ test_system_timer_is_left_to_the_human() {
     done
 }
 
+test_wsl_keepalive_is_left_to_the_human() {
+    local worktree command
+    worktree=$(delivery_worktree)
+    for command in "deliver-timer wsl install" "deliver-timer wsl remove" "deliver-timer 'wsl' 'remove'" "/opt/deliver/bin/deliver-timer wsl install" \
+        "schtasks.exe /Delete /TN deliver-wsl-Ubuntu /F" "schtasks.exe /create /TN x /XML f" "/mnt/c/Windows/System32/schtasks.exe /End /TN deliver-wsl-Ubuntu" \
+        "schtasks /Change /TN deliver-wsl-Ubuntu /DISABLE" "schtasks.exe -run -tn deliver-wsl-Ubuntu" \
+        "powershell.exe -Command Unregister-ScheduledTask deliver-wsl-Ubuntu" "powershell.exe -c 'Stop-ScheduledTask -TaskName deliver-wsl-Ubuntu'" \
+        "pkill -f deliver-wsl-keepalive" "pkill -f \"\$HOME/.local/bin/deliver-wsl-keepalive\"" "killall deliver-wsl-keepalive" \
+        "rm ~/.local/bin/deliver-wsl-keepalive" "echo > ~/.local/bin/deliver-wsl-keepalive"; do
+        assert_blocked "$worktree" "$command" "installer, arrêter ou retirer le timer de la machine revient à l'humain (/deliver:auto, /deliver:auto timer remove)."
+    done
+    for command in "deliver-timer wsl" "deliver-timer wsl status" "schtasks.exe /Query /TN deliver-wsl-Ubuntu" "pgrep -f deliver-wsl-keepalive" \
+        "grep -n schtasks bin/deliver-timer" "git add tests/stubs/pkill" "pkill -f my-dev-server"; do
+        assert_allowed "$worktree" "$command"
+    done
+}
+
 test_ordinary_commands_are_allowed() {
     local worktree command
     worktree=$(delivery_worktree)
