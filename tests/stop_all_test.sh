@@ -115,6 +115,8 @@ test_all_pauses_the_machine_and_stops_every_tracked_repository() {
     [ ! -e "$(repo_pause_path main)" ] || fail "pause de widgets encore là"
     [ ! -e "$(repo_pause_path gadgets)" ] || fail "pause de gadgets encore là"
     assert_contains "$output" "acme/widgets : pause du dépôt retirée" "levée de la pause de widgets annoncée"
+    assert_contains "$output" "acme/widgets : pause posée ($(repo_pause_path main))" "pause du dépôt annoncée"
+    assert_contains "$output" "acme/widgets : Rien n'a été supprimé ni poussé. Issues coupées ou mises en attente à remettre en « Ready »" "fin de l'arrêt du dépôt"
     assert_contains "$output" "acme/widgets : en place : deliver-68, branche worktree-deliver-68" "ce qui reste dans widgets"
     assert_contains "$output" "acme/gadgets : en place : deliver-6, branche worktree-deliver-6" "ce qui reste dans gadgets"
     assert_contains "$output" "2 dépôts arrêtés" "bilan"
@@ -154,9 +156,9 @@ test_a_failed_repository_does_not_prevent_the_others() {
     assert_contains "$output" "acme/widgets : #68 : session a1 arrêtée, issue en « Needs human »" "widgets traité"
     [ -e "$(repo_pause_path gadgets)" ] || fail "pause de gadgets retirée malgré l'échec"
     [ ! -e "$(repo_pause_path main)" ] || fail "pause de widgets encore là"
-    assert_contains "$output" "acme/gadgets : pause du dépôt gardée" "pause gardée annoncée"
-    assert_contains "$output" "Arrêt global incomplet" "bilan en échec"
-    assert_contains "$output" "acme/gadgets" "dépôt en échec nommé dans le bilan"
+    assert_contains "$output" "acme/gadgets : pause du dépôt gardée : son arrêt est incomplet." "pause gardée annoncée"
+    assert_contains "$output" "1 dépôt arrêté." "seul le dépôt arrêté compté"
+    assert_contains "$output" "Arrêt global incomplet (en échec : acme/gadgets)" "dépôt en échec nommé dans le bilan"
     [ -f "$(machine_pause_path)" ] || fail "pause de la machine absente"
 }
 
@@ -179,6 +181,23 @@ test_global_stop_again_lifts_the_pause_its_failed_run_put() {
     assert_contains "$output" "acme/gadgets : pause du dépôt retirée" "levée annoncée"
 }
 
+test_a_repository_stop_takes_over_the_pause_of_a_global_stop() {
+    local gadgets output
+    two_repositories
+    board main acme/widgets
+    gadgets=$(repo_worktree gadgets deliver-6)
+    stub_output gh.repo-view@gadgets acme/gadgets
+    stub_output gh.api-graphql@gadgets '{}'
+    sessions "$(session b1 "$gadgets" "deliver #6" background busy working)"
+    stop_all > /dev/null
+    board gadgets acme/gadgets "6:In progress"
+    sessions
+    (cd "$SANDBOX/gadgets" && AUTO_DELIVER_ROOT="$SANDBOX/gadgets" "$STOP" > /dev/null 2>&1)
+    output=$(stop_all)
+    [ -e "$(repo_pause_path gadgets)" ] || fail "pause reprise par l'arrêt du dépôt retirée"
+    assert_contains "$output" "acme/gadgets : pause du dépôt gardée : posée avant cet arrêt global" "pause gardée annoncée"
+}
+
 test_a_repository_paused_before_keeps_its_pause() {
     local output code=0
     two_repositories
@@ -190,7 +209,7 @@ test_a_repository_paused_before_keeps_its_pause() {
     assert_eq "0" "$code" "code de sortie"
     assert_eq "2026-12-05T09:00:00Z" "$(cat "$(repo_pause_path main)")" "pause de widgets gardée"
     [ ! -e "$(repo_pause_path gadgets)" ] || fail "pause de gadgets encore là"
-    assert_contains "$output" "acme/widgets : pause du dépôt gardée : posée avant cet arrêt" "pause d'avant gardée annoncée"
+    assert_contains "$output" "acme/widgets : pause du dépôt gardée : posée avant cet arrêt global, par un arrêt du dépôt ou à la main" "pause d'avant gardée annoncée"
     assert_contains "$output" "deliver-stop --resume" "levée de la pause du dépôt indiquée"
 }
 
@@ -199,11 +218,16 @@ test_repository_pauses_stay_when_the_machine_pause_cannot_be_put() {
     two_repositories
     board main acme/widgets
     board gadgets acme/gadgets
-    sessions
+    add_worktree deliver-68 > /dev/null
+    board main acme/widgets "68:In progress"
+    sessions "$(session a1 "$SANDBOX/main/.claude/worktrees/deliver-68" "deliver #68" background busy working)"
     printf 'pas un dossier\n' > "$XDG_STATE_HOME"
     output=$(stop_all) || code=$?
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "pause de la machine non posée" "échec annoncé"
+    assert_contains "$output" "acme/widgets : pause du dépôt gardée : la machine n'est pas en pause." "pause gardée annoncée"
+    assert_contains "$(stub_log)" "retire la pause du dépôt (\`deliver-stop --resume\`)" "consigne de reprise du seul dépôt"
+    assert_not_contains "$(stub_log)" "/deliver:auto resume" "pas de pause de la machine à lever"
     [ -e "$(repo_pause_path main)" ] || fail "pause de widgets retirée sans pause de la machine"
     [ -e "$(repo_pause_path gadgets)" ] || fail "pause de gadgets retirée sans pause de la machine"
     assert_contains "$output" "Arrêt global incomplet" "bilan en échec"
@@ -234,6 +258,7 @@ test_missing_and_unconfigured_repositories_are_skipped() {
     assert_eq "0" "$code" "code de sortie"
     assert_contains "$output" "acme/absent ignoré : dépôt absent ($SANDBOX/absent)" "dépôt absent signalé"
     assert_not_contains "$output" "acme/plain :" "dépôt sans configuration sauté"
+    assert_contains "$output" "acme/plain ignoré : pas de .claude/deliver.json dans $SANDBOX/plain" "dépôt sans configuration signalé"
     [ ! -e "$(repo_pause_path plain)" ] || fail "dépôt sans configuration mis en pause"
     assert_contains "$output" "1 dépôt arrêté" "bilan"
 }
@@ -270,7 +295,7 @@ test_all_takes_no_other_argument() {
 }
 
 test_comment_names_the_machine_pause_for_a_repository_stop() {
-    local worktree
+    local worktree output
     worktree=$(add_worktree deliver-68)
     stub_repo
     stub_output gh.api-graphql "$(items_page "$(item_node 68 "In progress")")"
@@ -278,7 +303,8 @@ test_comment_names_the_machine_pause_for_a_repository_stop() {
     mkdir -p "$(dirname "$(machine_pause_path)")"
     echo "2026-12-05T08:00:00Z" > "$(machine_pause_path)"
     sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
-    "$STOP" > /dev/null
+    output=$("$STOP")
+    assert_contains "$output" "La machine est aussi en pause : /deliver:auto resume la lève." "pause de la machine rappelée"
     assert_contains "$(stub_log)" "par un arrêt d'urgence (\`deliver-stop\`)" "arrêt du dépôt nommé"
     assert_contains "$(stub_log)" "lève la pause de la machine (\`/deliver:auto resume\`)" "pause de la machine à lever"
     assert_contains "$(stub_log)" "\`deliver-stop --resume\`" "pause du dépôt à lever"

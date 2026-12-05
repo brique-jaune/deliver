@@ -28,6 +28,18 @@ test_on_puts_the_pause_with_its_time() {
     assert_eq "" "$(stub_log)" "ni gh ni claude"
 }
 
+test_off_names_the_repositories_still_paused() {
+    local output
+    mkdir -p "$XDG_CONFIG_HOME/deliver" "$SANDBOX/other"
+    git init -q -b main "$SANDBOX/other"
+    printf '%s\tacme/widgets\n%s\tacme/other\n' "$SANDBOX/main" "$SANDBOX/other" > "$XDG_CONFIG_HOME/deliver/repos"
+    echo "2026-12-05T09:00:00Z" > "$SANDBOX/main/.git/deliver.paused"
+    "$PAUSE" on > /dev/null
+    output=$("$PAUSE" off)
+    assert_contains "$output" "acme/widgets reste en pause par un arrêt d'urgence : deliver-stop --resume dans $SANDBOX/main" "dépôt en pause nommé"
+    assert_not_contains "$output" "acme/other" "dépôt sans pause tu"
+}
+
 test_on_says_why_the_pause_cannot_be_put() {
     local output code=0
     printf 'pas un dossier\n' > "$XDG_STATE_HOME"
