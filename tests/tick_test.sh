@@ -918,15 +918,50 @@ test_memory_tidy_is_not_launched_when_not_due() {
 
 test_memory_tidy_waits_for_a_free_place() {
     local output
+    local worktree
     config_set '.loop.maxParallel = 1'
     memory_note
-    issues 68
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
     output=$("$TICK")
-    assert_contains "$output" "#68 lancée" "livraison d'abord"
+    assert_contains "$output" "#68 en cours" "livraison en cours"
     assert_contains "$output" "mémoire : tri en attente (plafond)" "tri en attente"
     assert_not_contains "$(stub_log)" "/deliver:memory" "aucun lancement"
     "$BIN_DIR/deliver-memory" due
     assert_eq "0" "$?" "toujours dû"
+}
+
+test_due_memory_tidy_goes_before_a_ready_issue() {
+    local output
+    config_set '.loop.maxParallel = 1'
+    memory_note
+    issues 68
+    sessions
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri lancé" "tri d'abord"
+    assert_contains "$output" "#68 en attente (plafond)" "livraison au passage suivant"
+}
+
+test_running_memory_tidy_takes_a_place() {
+    local output
+    config_set '.loop.maxParallel = 1'
+    issues 68
+    sessions "$(memory_session m1 background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "#68 en attente (plafond)" "place prise"
+    assert_not_contains "$(stub_log)" "deliver-68" "aucun lancement"
+}
+
+test_interactive_session_named_like_the_tidy_is_ignored() {
+    local output
+    memory_note
+    issues
+    sessions "$(memory_session m1 interactive idle waiting)"
+    stub_output claude "backgrounded · 7c1d2e3f · deliver memory"
+    output=$("$TICK")
+    assert_contains "$output" "mémoire : tri lancé" "tri lancé"
+    assert_not_contains "$(stub_log)" "claude stop m1" "session interactive gardée"
 }
 
 test_running_memory_tidy_is_reported() {
