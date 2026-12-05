@@ -45,9 +45,24 @@ Sinon, la session reprise ne trouve pas la commande et s'arrête ; la boucle la 
 - `/deliver:config` : affiche la configuration effective du dépôt courant, une ligne par valeur avec son origine (`dépôt`, `local`, `défaut`, ou `AUTO_DELIVER_MAX` / `AUTO_DELIVER_STALL_MINUTES`). Lecture seule.
 - `/deliver:prepare <#issue>` : réécrit l'issue en ticket prêt à livrer (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et pose dans un commentaire de l'issue (`<!-- deliver:questions -->`) les questions dont seul l'humain a la réponse ; à relancer après les réponses, qu'il intègre au ticket. Lecture seule du dépôt, ne touche pas au board et refuse une issue « prête » ou « en cours », que la boucle prendrait pendant la préparation : passer l'issue dans la colonne « prête » reste un geste humain. Interactif : `gh issue edit` demande l'autorisation, il n'a pas d'entrée dans les permissions ci-dessous.
 - `/deliver:manual [--auto] <#issue | demande>` : livre une issue ou une demande jusqu'à la PR, dans un worktree `.claude/worktrees/deliver-<N>`. Avant la PR, un test E2E, confié à un agent de test s'il y en a un parmi les agents disponibles (sinon `general-purpose`), peuple la base de l'environnement du worktree avec les données que demande la fonctionnalité, essaie chaque acceptance criterion comme un utilisateur, corrige les écarts et poste le tableau des essais (critère, procédure, résultat, conformité) dans un commentaire de l'issue (`<!-- deliver:e2e -->`), avec, si la livraison change l'interface, les captures qui le prouvent dans une section dépliable (aucune pour une refacto ou un ajout côté serveur) ; un écart insoluble passe par un humain. Avec `--auto` (lancé par la boucle), aucune validation n'est demandée ; seul un blocage réel passe par l'issue, qui passe dans la colonne « besoin d'un humain ».
-- `/deliver:auto [tick]` : vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval> /deliver:auto tick`. Chaque passage lance `deliver-tick`.
+- `/deliver:auto [tick | stop | resume]` : vérifie les prérequis, la configuration et le board, fait un premier passage puis lance `/loop <loop.interval> /deliver:auto tick`. Chaque passage lance `deliver-tick`. Refuse de démarrer tant qu'un arrêt d'urgence est en cours. `stop` est l'arrêt d'urgence, `resume` le lève (voir « Arrêt d'urgence »).
 
 Toutes, sauf `/deliver:setup`, refusent de démarrer sans configuration valide et renvoient vers `/deliver:setup`.
+
+## Arrêt d'urgence
+
+Arrêter la boucle (fermer sa session, supprimer sa tâche planifiée) n'arrête pas les livraisons déjà lancées : elles continuent, poussent et ouvrent leur PR. Une seule commande coupe tout : `/deliver:auto stop`, qui lance `deliver-stop`.
+
+1. Il pose le fichier de pause `<git-common-dir>/deliver.paused` (`.git/deliver.paused` du dépôt principal), qui contient l'heure de la pose. Tant qu'il existe, chaque passage de `deliver-tick` sort aussitôt en une ligne (« boucle en pause depuis … »), sans lancer, reprendre ni arrêter de session, ni faire le ménage, quel que soit son lanceur (`/loop`, cron, timer, passage à la main), même avec une configuration invalide. `touch` coupe, `rm` reprend.
+2. Il arrête (`claude stop`) toutes les sessions de livraison en arrière-plan de ce dépôt, `busy` comprises : une première fois aussitôt, une seconde fois après avoir attendu (au plus une minute) la fin d'un passage en cours, qui a pu en lancer une. Une session d'un autre dépôt n'est jamais touchée. Restent ouvertes, et signalées : une session interactive (un humain y travaille, et ce peut être celle qui lance la commande) et une session au repos dont l'issue est déjà dans la colonne « besoin d'un humain » (elle ne fait rien, et sa reprise gardera sa conversation).
+3. Il remet dans la colonne « besoin d'un humain » chaque issue coupée qui était « en cours » ou « prête », et chaque issue « en cours » dont le worktree `deliver-<N>` n'a plus de session (le premier passage après la reprise la relancerait seul), avec un commentaire `<!-- deliver:stopped -->` qui dit comment la relancer. Une issue coupée en plein travail dans une autre colonne garde sa colonne et reçoit le commentaire.
+4. Il liste ce qui reste en place : chaque worktree `deliver-*`, sa branche et sa PR ouverte. Rien n'est supprimé, rien n'est poussé.
+
+Code de sortie 1 si une session n'a pas pu être arrêtée (« à arrêter à la main (claude stop <id>) ») ou une colonne, un commentaire n'a pas pu être posé ; la pause reste posée dans tous les cas.
+
+Reprise : `/deliver:auto resume` (`deliver-stop --resume`) ou `rm` du fichier. Au passage suivant, les issues « prêtes » partent, et une PR en revue qui a un conflit ou un nouveau commentaire relance sa retouche. Les issues coupées restent dans la colonne « besoin d'un humain » : les remettre en « prête » relance leur livraison, qui reprend dans son worktree en relisant ses commits et les commentaires de l'issue, y compris ceux d'avant l'arrêt. Relancer `/deliver:auto` si la boucle ne tourne plus. Lever la pause revient à l'humain : le hook la refuse aux sessions de livraison.
+
+Dernier recours, si une session échappe à tout (arrêt en échec, processus hors de contrôle) : révoquer le jeton `gh` qu'elle utilise coupe tout son accès au dépôt (push, PR, commentaires). Tant que les sessions partagent le jeton de l'utilisateur (`gh auth token`), le révoquer coupe aussi l'utilisateur, sur toutes ses machines : révoquer le jeton sur GitHub (Settings › Applications pour le jeton de `gh`, ou Settings › Developer settings pour un jeton personnel), puis `gh auth login` pour en créer un neuf. Un jeton dédié aux sessions rendrait ce recours ciblé.
 
 ## Configuration : `.claude/deliver.json`
 
@@ -152,6 +167,9 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 | `deliver-config check \| get <filtre jq> \| show \| path [--local]` | valide la configuration et les réglages locaux (une erreur par ligne, puis « Lance /deliver:setup pour configurer ce dépôt. »), lit une valeur avec les réglages locaux et les défauts appliqués, liste chaque valeur effective avec son origine, donne le fichier lu (`--local` : celui des réglages locaux) |
 | `deliver-run <nom> [arguments…]` | lance une commande du projet |
 | `deliver-tick [--dry-run]` | un passage de la boucle : tri des issues, lancement, reprise, arrêt des sessions, surveillance des PR en revue (conflit avec `main` ou nouveau commentaire : retouche relancée), compte rendu d'une ligne par issue, puis ménage |
+| `deliver-stop` | arrêt d'urgence : pose la pause, arrête les sessions de livraison du dépôt, rend les issues coupées à l'humain, liste ce qui reste en place |
+| `deliver-stop --check` | code 1 et une ligne (depuis quand, comment reprendre) si la boucle est en pause, 0 sans rien dire sinon |
+| `deliver-stop --resume` | retire la pause |
 | `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur l'issue, en l'ajoutant au board au besoin |
 | `deliver-status --get <N>` | donne la colonne de l'issue dans le board (rien si elle n'y est pas) |
 | `deliver-status --check` | vérifie que le board est lisible et que son champ de statut a les cinq colonnes |
@@ -172,6 +190,8 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
       "Bash(deliver-run *)",
       "Bash(deliver-tick *)",
       "Bash(deliver-tick)",
+      "Bash(deliver-stop)",
+      "Bash(deliver-stop --check)",
       "Bash(deliver-status *)",
       "Bash(deliver-clean)",
       "Bash(deliver-progress *)",
@@ -197,13 +217,13 @@ Pour que les sessions de la boucle tournent sans surveillance, le `.claude/setti
 }
 ```
 
-Seules les commandes que les sessions lancent elles-mêmes y figurent : les appels à `gh project`, `gh api graphql`, `claude --bg` ou `claude stop` passent par les exécutables du plugin, déjà autorisés. Pas de `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)` : ils ouvriraient l'édition ou la suppression d'issues et de projets, ou toute l'API.
+Seules les commandes que les sessions lancent elles-mêmes y figurent : les appels à `gh project`, `gh api graphql`, `claude --bg` ou `claude stop` passent par les exécutables du plugin, déjà autorisés. Pas de `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)` : ils ouvriraient l'édition ou la suppression d'issues et de projets, ou toute l'API. Pas de `Bash(deliver-stop *)` non plus : `deliver-stop --resume` lève la pause, ce qui revient à l'humain.
 
-`/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé, miroir ou de suppression de branche distante (abréviations et grappes d'options courtes comprises, `-fu` par exemple), `git reset --hard` et ses abréviations, `git clean -f` ou `--force`, et `gh pr merge`, même avec des options entre `pr` et `merge`.
+`/deliver:setup` les propose et ne les écrit qu'après accord. Le hook du plugin (`hooks/guard.sh`) refuse en plus, dans un worktree `.claude/worktrees/deliver-*`, toute forme de push forcé, miroir ou de suppression de branche distante (abréviations et grappes d'options courtes comprises, `-fu` par exemple), `git reset --hard` et ses abréviations, `git clean -f` ou `--force`, `gh pr merge`, même avec des options entre `pr` et `merge`, et la levée de la pause d'un arrêt d'urgence (`deliver-stop --resume`, `rm` de `deliver.paused`).
 
 ## État
 
-Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
+Le plugin ne garde rien chez lui. L'état durable est la colonne de chaque issue dans le board ; l'état local reste dans le dépôt cible : worktrees `.claude/worktrees/deliver-<N>`, verrou `flock` sur `<git-common-dir>/auto-deliver.lock` (un seul passage ou ménage à la fois), fichier de pause `<git-common-dir>/deliver.paused` (arrêt d'urgence), commentaires d'issue marqués `<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:stopped -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->` et `<!-- deliver:questions -->`, corps d'issue préparé dont la première ligne est `<!-- deliver:prepared sha=… at=… -->`. Sur origin, la branche orpheline `deliver-e2e-captures` garde les captures du test E2E que montrent ces commentaires : ni fusionnée ni supprimée.
 
 ## Développement
 

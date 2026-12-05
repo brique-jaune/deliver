@@ -7,7 +7,7 @@ Taille M : la boucle (`deliver-tick`), un nouvel exécutable (`deliver-stop`), l
 - **Interrupteur** : le fichier `<git-common-dir>/deliver.paused` du dépôt cible. Présent, `deliver-tick` sort aussitôt (code 0) en une ligne, après le verrou et avant toute lecture du board ou des sessions : ni lancement, ni reprise, ni arrêt, ni ménage. `--dry-run` aussi.
 - **`deliver-stop`** (derrière `/deliver:auto stop`) :
   1. pose le fichier de pause (contenu : heure UTC de la pose) ;
-  2. attend le verrou de la boucle (au plus 120 s) pour qu'un passage en cours finisse ; au-delà, continue en le signalant ;
+  2. arrête aussitôt les sessions (point 3), puis attend le verrou de la boucle (au plus 60 s) pour qu'un passage en cours finisse, et arrête celles qu'il a lancées ; au-delà, continue en le signalant (après relecture : attendre d'abord laissait travailler les sessions pendant l'attente) ;
   3. arrête (`claude stop`) chaque session en arrière-plan de ce dépôt qui est une livraison (`cwd` dans un worktree `deliver-*`, ou nom `deliver #N`), `busy` comprises ; une session interactive n'est pas arrêtée (un humain y est, et ce peut être la session qui lance la commande) : elle est signalée ;
   4. pour chaque session arrêtée dont l'issue est dans la colonne `inProgress` ou `ready` : issue passée en `needsHuman` et commentaire `<!-- deliver:stopped -->` qui dit comment relancer ; une issue dans une autre colonne (`needsHuman`, `inReview`…) garde sa colonne ;
   5. liste ce qui reste en place : chaque worktree `deliver-*`, sa branche et sa PR ouverte s'il y en a une ; rien n'est supprimé ni poussé.

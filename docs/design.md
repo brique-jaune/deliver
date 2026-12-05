@@ -19,7 +19,7 @@ Le plugin est générique : il ne connaît ni l'outillage ni les conventions du 
 - Toucher l'arbre de travail du dépôt principal, que l'utilisateur et ses autres sessions utilisent.
 - Reprendre une issue sortie de « besoin d'un humain » sans relire les commentaires : la livraison repart des réponses, pas de son ancienne idée.
 - Laisser des worktrees orphelins s'accumuler une fois l'issue terminée.
-- Changer un marqueur de commentaire (`<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->`, `<!-- deliver:questions -->`, et `<!-- deliver:prepared sha=… at=… -->` en tête d'un corps d'issue) ou le nom du verrou (`auto-deliver.lock`).
+- Changer un marqueur de commentaire (`<!-- deliver:progress -->`, `<!-- deliver:pause -->`, `<!-- deliver:stalled -->`, `<!-- deliver:stopped -->`, `<!-- deliver:e2e -->`, `<!-- deliver:done -->`, `<!-- deliver:questions -->`, et `<!-- deliver:prepared sha=… at=… -->` en tête d'un corps d'issue), le nom du verrou (`auto-deliver.lock`) ou celui du fichier de pause (`deliver.paused`).
 - Supprimer, réécrire ou renommer la branche des captures (`deliver-e2e-captures`) : les commentaires de test E2E déjà postés pointent sur ses commits.
 - Remplacer la liste des options du champ de statut sans leurs identifiants : la mutation `updateProjectV2Field` remplace toute la liste, et une option renvoyée sans son `id` est recréée, ce qui retire leur statut aux cartes.
 
@@ -45,7 +45,7 @@ L'état d'une livraison est la valeur du champ de statut (`board.statusField`) d
 
 ## Tri à chaque passage
 
-`deliver-tick` lit les issues ouvertes du dépôt dans le board et les sessions (`claude agents --json`). Cette liste couvre toute la machine : seules restent les sessions du dépôt, celles dont le `cwd` est dans le même dépôt Git (dépôt principal ou l'un de ses worktrees, où qu'il soit et même par un lien symbolique, mais pas un autre dépôt imbriqué dessous), ou sous le dépôt principal quand ce dossier n'existe plus. Une session sans `cwd` n'appartient à aucun dépôt. Ainsi la boucle d'un dépôt ne rattache, ne compte et n'arrête jamais la session `deliver #N` d'un autre dépôt, qui a pu prendre le même numéro. Le filtre vit dans `sessions_json`, que le ménage partage. Parmi ces sessions, une session compte pour une issue si son `cwd` est dans le worktree `deliver-<N>` ou si elle s'appelle `deliver #N`, qu'elle soit interactive ou en arrière-plan : une livraison lancée à la main n'est jamais doublée.
+Avant tout, même avant de lire la configuration, puis de nouveau une fois le verrou pris, `deliver-tick` sort en une ligne si la boucle est en pause (voir « Arrêt d'urgence »). Sinon, il lit les issues ouvertes du dépôt dans le board et les sessions (`claude agents --json`). Cette liste couvre toute la machine : seules restent les sessions du dépôt, celles dont le `cwd` est dans le même dépôt Git (dépôt principal ou l'un de ses worktrees, où qu'il soit et même par un lien symbolique, mais pas un autre dépôt imbriqué dessous), ou sous le dépôt principal quand ce dossier n'existe plus. Une session sans `cwd` n'appartient à aucun dépôt. Ainsi la boucle d'un dépôt ne rattache, ne compte et n'arrête jamais la session `deliver #N` d'un autre dépôt, qui a pu prendre le même numéro. Le filtre vit dans `sessions_json`, que le ménage partage. Parmi ces sessions, une session compte pour une issue si son `cwd` est dans le worktree `deliver-<N>` ou si elle s'appelle `deliver #N`, qu'elle soit interactive ou en arrière-plan : une livraison lancée à la main n'est jamais doublée.
 
 - `needsHuman` : ignorée (le compte rendu dit « en pause », avec la session s'il y en a une).
 - `inProgress` sans worktree `deliver-<N>` ni session : le travail d'un humain, ignoré.
@@ -75,6 +75,25 @@ Placé avant la vérification finale pour que `verify` couvre les corrections qu
 
 Une session en arrière-plan, pas `busy`, dont la transcription et celles de ses sous-agents n'ont pas bougé depuis `loop.stallMinutes` minutes (attente d'une permission, refus du mode `auto`, fin sans pause ni PR) est arrêtée ; l'issue passe en `needsHuman` et reçoit un commentaire marqué `<!-- deliver:stalled -->` qui dit de la remettre dans la colonne `ready` pour la relancer. La reprise suit ensuite la règle habituelle.
 
+## Arrêt d'urgence
+
+Arrêter la boucle n'arrête pas les sessions déjà lancées, et sortir une issue de la colonne `ready` ne tue pas celle qui y travaille : il faut un moyen sûr de tout couper avant de rendre la boucle autonome. L'interrupteur est un fichier, `<git-common-dir>/deliver.paused`, à côté du verrou : tous les worktrees du dépôt le voient, et il marche quel que soit le lanceur de `deliver-tick` (`/loop`, cron, timer, passage à la main), sans rien changer à ce lanceur. Présent, chaque passage sort aussitôt en le disant, avant même de lire la configuration : une configuration cassée ne masque pas la pause. Il contient l'heure UTC de sa pose.
+
+`deliver-stop` (derrière `/deliver:auto stop`) :
+
+1. pose le fichier, en premier, avant tout ce qui peut échouer ;
+2. arrête aussitôt les sessions de livraison en arrière-plan du dépôt (celles que voit `sessions_json`, rattachées à une issue comme dans le tri), `busy` comprises ; puis attend le verrou (au plus 60 s, `AUTO_DELIVER_STOP_WAIT`) pour qu'un passage commencé avant la pause finisse, relit les sessions et arrête celles qu'il a lancées. Attendre avant d'arrêter laisserait travailler et pousser les sessions pendant l'attente. Restent ouvertes : une session interactive, où un humain travaille et qui peut être celle qui lance la commande, et une session au repos dont l'issue est déjà en `needsHuman`, qui ne fait rien et que la boucle reprendra avec toute sa conversation (`--resume`) ;
+3. pour chaque issue coupée en `inProgress` ou `ready`, et chaque issue en `inProgress` dont le worktree n'a plus aucune session (le premier passage après la reprise la relancerait seule) : colonne `needsHuman` et commentaire `<!-- deliver:stopped -->` qui dit de lever la pause puis de remettre l'issue en `ready` ; une issue coupée en plein travail dans une autre colonne garde sa colonne et reçoit le commentaire. Une issue en `inProgress` sans worktree ni session reste celle d'un humain ;
+4. liste les worktrees `deliver-*`, leur branche et leur PR ouverte : rien n'est supprimé ni poussé.
+
+Une session qu'il n'arrive pas à arrêter est signalée (« à arrêter à la main ») et garde sa colonne ; le code de sortie est alors 1, comme pour un board ou des PR illisibles. `deliver-stop --check` (code 1 en pause) fait refuser le démarrage à `/deliver:auto` ; `deliver-stop --resume` retire le fichier. Lever la pause revient à l'humain : le hook le refuse aux sessions de livraison, et les permissions proposées n'autorisent que `deliver-stop` et `deliver-stop --check`.
+
+À la reprise, `/deliver:manual` traite `<!-- deliver:stopped -->` comme une reprise, mais pas comme un repère : il relit les commentaires depuis le dernier `pause`, `stalled` ou `done`, pour ne pas perdre les réponses données avant l'arrêt.
+
+Dernier recours : révoquer le jeton `gh` que les sessions utilisent coupe tout leur accès au dépôt, même à une session hors de contrôle. Tant qu'elles partagent celui de l'utilisateur, le révoquer le coupe aussi ; un jeton dédié aux sessions rendrait ce recours ciblé.
+
+Écartés : une colonne « en pause » du board (la boucle durable doit pouvoir être coupée sans réseau ni GitHub), une variable d'environnement (invisible d'un lanceur à l'autre).
+
 ## Ménage
 
 À la fin de chaque passage, et seul par `deliver-clean` :
@@ -90,7 +109,7 @@ voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa
 
 ## Verrou
 
-`deliver-tick` et `deliver-clean` prennent un verrou `flock` non bloquant sur `<git-common-dir>/auto-deliver.lock` du dépôt cible : un second passage ou ménage simultané sort aussitôt (« passage déjà en cours »). Le descripteur du verrou n'est transmis à aucun processus enfant, et les sessions lancées ne reçoivent pas la variable qui signale le verrou tenu.
+`deliver-tick` et `deliver-clean` prennent un verrou `flock` non bloquant sur `<git-common-dir>/auto-deliver.lock` du dépôt cible : un second passage ou ménage simultané sort aussitôt (« passage déjà en cours »). `deliver-stop` l'attend, au plus 60 s, après un premier arrêt des sessions. Le descripteur du verrou n'est transmis à aucun processus enfant, et les sessions lancées ne reçoivent pas la variable qui signale le verrou tenu.
 
 ## Configuration
 
@@ -120,7 +139,7 @@ Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché,
 
 ## Hook
 
-`hooks/guard.sh` (PreToolUse, Bash) ne s'applique que si la racine Git du `cwd` de l'appel est un worktree `…/.claude/worktrees/deliver-*`. Il y refuse (code 2) le push forcé, miroir ou qui supprime une branche distante (toute grappe d'options courtes qui contient `f` ou `d`, `--force*`, `--mirror`, `--delete`, `--prune` et leurs abréviations, refspec `+…` ou `:…`), `git reset --hard` (et `--h`, `--ha`, `--har`), `git clean -f` (grappe qui contient `f`, `--force` et ses abréviations) et `gh pr merge`, options entre `pr` et `merge` comprises (`gh pr --repo a/b merge 5`). Hors d'un tel worktree, rien n'est bloqué.
+`hooks/guard.sh` (PreToolUse, Bash) ne s'applique que si la racine Git du `cwd` de l'appel est un worktree `…/.claude/worktrees/deliver-*`. Il y refuse (code 2) le push forcé, miroir ou qui supprime une branche distante (toute grappe d'options courtes qui contient `f` ou `d`, `--force*`, `--mirror`, `--delete`, `--prune` et leurs abréviations, refspec `+…` ou `:…`), `git reset --hard` (et `--h`, `--ha`, `--har`), `git clean -f` (grappe qui contient `f`, `--force` et ses abréviations) et `gh pr merge`, options entre `pr` et `merge` comprises (`gh pr --repo a/b merge 5`), et la levée de la pause d'un arrêt d'urgence (`deliver-stop --resume`, `rm` d'un chemin qui nomme `deliver.paused`). Hors d'un tel worktree, rien n'est bloqué.
 
 ## Tests
 
