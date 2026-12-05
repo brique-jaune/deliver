@@ -32,6 +32,10 @@ Surveillance de la PR (rôle `inReview`), tant qu'elle est ouverte et qu'aucune 
 
 L'un des deux relance la livraison en reprise dans son worktree (`#N en revue : conflit avec main, 2 commentaires, retouche lancée`), sous le plafond `loop.maxParallel`, et repasse l'issue en `inProgress` ; la reprise résout le conflit ou traite les commentaires, pousse sur la même PR et poste un nouveau rapport. La CI n'est pas surveillée : une CI cassée se signale en commentaire. PR fusionnée ou fermée : plus rien à surveiller. Remettre l'issue dans la colonne du rôle `ready` relance aussi une reprise.
 
+## Mémoire des livraisons
+
+Les livraisons partagent une mémoire du dépôt (`deliver-memory`), lue au cadrage et complétée au rapport. Tous les `memory.tidyDays` jours (défaut 7), si elle a des notes et qu'une place est libre sous `loop.maxParallel`, la boucle lance son tri dans une session `deliver memory` en arrière-plan, dans le dépôt principal (`/deliver:memory --auto`), qui ne prend la place d'aucune livraison. Le compte rendu dit `mémoire : tri lancé`, `en cours`, `en attente (plafond)`, puis `tri fini`, avec le nombre de propositions pour les conventions s'il y en a : elles attendent un `/deliver:memory` lancé à la main. Une session de tri bloquée depuis `loop.stallMinutes` minutes est arrêtée ; le tri repart au terme suivant.
+
 ## Sans argument : démarrer la boucle
 
 1. Prérequis, chacun dans sa commande : `gh auth status`, `claude --version`. Un échec : s'arrêter en disant lequel et comment le corriger.
