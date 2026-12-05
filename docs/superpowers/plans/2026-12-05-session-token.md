@@ -22,7 +22,8 @@ Dans le plugin :
   - `session.tokenCommand` : ligne de shell dont la première ligne de sortie est le jeton des sessions de livraison (`cat ~/.config/deliver/token`, `pass show deliver-bot`…) ;
   - `session.settings` : réglages Claude Code (objet) appliqués aux seules sessions de livraison, pour le bac à sable.
 - `deliver-tick`, quand `session` est réglée, écrit au premier lancement ou à la première reprise de chaque passage `${XDG_STATE_HOME:-~/.local/state}/deliver/<dépôt>-<empreinte>/settings.json` (dossier `700`, fichier `600`), hors du dépôt où les sessions peuvent écrire : `session.settings`, plus, avec `tokenCommand`, un bloc `env` qui donne `GH_TOKEN` et `GITHUB_TOKEN`, un `GH_CONFIG_DIR` vide à part, et force `git` à passer par HTTPS avec `gh auth git-credential` (variables `GIT_CONFIG_*`). La session reçoit `--settings <ce fichier>` : le jeton ne passe jamais dans les arguments d'un processus. Un `tokenCommand` en échec ou vide arrête le passage avant tout lancement ou arrêt de session.
-- `deliver-session settings` écrit ce fichier et affiche son chemin, pour l'essai de `/deliver:setup`.
+- Un bac à sable donné dans `session.settings` (sauf `enabled: false`) doit marcher : `deliver-tick` y pose `failIfUnavailable: true` (sauf `false` explicite), et, sous Linux, arrête le passage avant tout lancement s'il manque `bwrap` ou `socat`. Sans cela, Claude Code lancerait les commandes hors du bac à sable sur un avertissement que personne ne lit (constaté au test E2E).
+- `deliver-session settings` écrit ce fichier et affiche son chemin, pour l'essai de `/deliver:setup` ; `deliver-session path` donne seulement le chemin.
 - Sans clé `session`, rien ne change.
 - `deliver-config show` donne l'origine `local` aux valeurs de `session`.
 - `/deliver:setup` gagne une étape « Sessions de livraison » : compte machine, jeton, rulesets, réglages proposés, et un essai qui vérifie que la session n'a ni le jeton de l'humain ni ses fichiers.

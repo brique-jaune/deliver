@@ -35,6 +35,15 @@ test_failing_token_is_reported() {
     assert_eq "jeton des sessions illisible (session.tokenCommand : refusé)" "$output" "message"
 }
 
+test_missing_sandbox_tool_is_reported() {
+    local output
+    write_local '{"session": {"settings": {"sandbox": {"enabled": true}}}}'
+    output=$(DELIVER_SANDBOX_TOOLS="deliver-absent-tool" "$SESSION_BIN" settings 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_eq "bac à sable indisponible (deliver-absent-tool absent)" "$output" "message"
+    [ ! -e "$(session_settings_dir)/settings.json" ] || fail "fichier écrit"
+}
+
 test_without_session_settings_there_is_nothing_to_do() {
     local output
     output=$("$SESSION_BIN" settings 2>&1)

@@ -992,6 +992,50 @@ test_disabled_sandbox_is_left_alone() {
     issues 68
     "$TICK" > /dev/null
     assert_eq "null" "$(jq -c .sandbox "$file")" "pas de bac à sable ajouté"
+    write_local '{"session": {"settings": {"sandbox": {"enabled": false}}}}'
+    DELIVER_SANDBOX_TOOLS="deliver-absent-tool" "$TICK" > /dev/null
+    assert_eq '{"enabled":false}' "$(jq -c .sandbox "$file")" "bac à sable désactivé laissé tel quel, sans vérification"
+}
+
+test_sandbox_without_enabled_must_be_available() {
+    local file
+    write_local '{"session": {"settings": {"sandbox": {"allowUnsandboxedCommands": false}}}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "true" "$(jq -r .sandbox.failIfUnavailable "$file")" "bac à sable activé ailleurs"
+}
+
+test_only_an_explicit_false_keeps_the_sandbox_optional() {
+    local file
+    write_local '{"session": {"settings": {"sandbox": {"enabled": true, "failIfUnavailable": null}}}}'
+    file=$(session_settings_file)
+    issues 68
+    "$TICK" > /dev/null
+    assert_eq "true" "$(jq -r .sandbox.failIfUnavailable "$file")" "null remplacé"
+}
+
+test_missing_sandbox_tool_launches_nothing() {
+    local worktree output status
+    worktree=$(add_worktree deliver-69)
+    write_local '{"session": {"tokenCommand": "echo tok", "settings": {"sandbox": {"enabled": true}}}}'
+    issues 68 69
+    sessions "$(session a1 "$worktree" background idle blocked)"
+    transcript_aged a1 5
+    output=$(DELIVER_SANDBOX_TOOLS="bwrap deliver-absent-tool" "$TICK" 2>&1)
+    status=$?
+    assert_eq "1" "$status" "code de sortie"
+    assert_contains "$output" "passage arrêté : bac à sable indisponible (deliver-absent-tool absent)" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
+    assert_not_contains "$(stub_log)" "claude stop" "session en pause gardée"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "statut inchangé"
+}
+
+test_optional_sandbox_needs_no_tool() {
+    write_local '{"session": {"settings": {"sandbox": {"enabled": true, "failIfUnavailable": false}}}}'
+    issues 68
+    DELIVER_SANDBOX_TOOLS="deliver-absent-tool" "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings" "lancement"
 }
 
 test_session_environment_overrides_the_given_one() {

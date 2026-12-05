@@ -105,6 +105,10 @@ prepare_session() {
     fi
     session_options=(--settings "$file")
     [ "$dry_run" -eq 0 ] || return 0
+    if ! error=$(missing_sandbox_tool); then
+        echo "${prefix}passage arrêté : bac à sable indisponible ($error absent)" >&2
+        exit 1
+    fi
     if ! error=$(write_session_settings "$file" 9>&-); then
         echo "${prefix}passage arrêté : $error" >&2
         exit 1
