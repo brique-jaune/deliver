@@ -30,7 +30,7 @@ case "${1:-}" in
         if load_config 2> /dev/null; then
             ready=$STATUS_READY
         fi
-        echo "pause retirée ($file) : le prochain passage de la boucle reprend le tri. Les issues coupées restent où l'arrêt les a mises : remets-les en « $ready » dans le projet pour les relancer, et relance /deliver:auto si la boucle ne tourne plus."
+        echo "pause retirée ($file) : le prochain passage de la boucle reprend le tri. Les issues en « $ready » partent alors, et une PR en revue qui a un conflit ou un nouveau commentaire relance sa retouche. Les issues coupées restent où l'arrêt les a mises : remets-les en « $ready » dans le projet pour les relancer. Relance /deliver:auto si la boucle ne tourne plus."
         exit 0
         ;;
     "") ;;
@@ -56,29 +56,17 @@ if ! load_config; then
     failed=1
 fi
 root=$(main_root)
-
-# 2. A pass that started before the pause may still launch a session: wait for
-# it to end, so that its sessions are in the list below.
-wait=${AUTO_DELIVER_STOP_WAIT:-120}
-if ! wait_lock "$wait"; then
-    echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
-    failed=1
-fi
-
-if ! sessions=$(sessions_json); then
-    echo "« claude agents --json » a échoué ou n'a pas rendu une liste : aucune session arrêtée. La pause reste posée ; arrête les livraisons à la main (claude agents, puis claude stop <id>)." >&2
-    exit 1
-fi
+worktrees_prefix="$root/.claude/worktrees/deliver-"
 
 issues=""
 if [ "$config_ok" -eq 1 ] && ! issues=$(project_issues); then
-    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions sont arrêtées, mais aucune colonne n'est changée."
+    echo "lecture du projet $BOARD_NUMBER de $BOARD_OWNER en échec ($SCOPE_HINT) : les sessions seront arrêtées, mais aucune colonne ne sera changée."
     issues=""
     failed=1
 fi
 
 status_of() {
-    jq -r --argjson number "$1" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
+    jq -r --argjson number "$((10#$1))" 'first(.[] | select(.number == $number) | .status) // ""' <<< "$issues"
 }
 
 comment_body() {
@@ -90,65 +78,130 @@ Pour la relancer : retire la pause (\`/deliver:auto resume\`), puis remets le ti
 EOF
 }
 
-# 3. Every delivery session of this repository, busy or not. An interactive one
-# has a human in front of it, and may be the very session running this command:
-# it is left open.
-worktrees_prefix="$root/.claude/worktrees/deliver-"
+seen=" "
+owned=" "
 handled=" "
 count=0
-while read -r current; do
-    [ -n "$current" ] || continue
-    number=$(issue_of_session "$current" "$worktrees_prefix")
-    [ -n "$number" ] || continue
-    count=$((count + 1))
-    id=$(jq -r '.id // ""' <<< "$current")
-    if [ "$(jq -r .kind <<< "$current")" != "background" ]; then
-        echo "#$number : session interactive${id:+ $id} laissée ouverte, à fermer à la main si besoin"
-        continue
-    fi
-    if [ -z "$id" ] || ! claude stop "$id" > /dev/null 2>&1 9>&-; then
-        echo "#$number : arrêt de la session${id:+ $id} en échec, à arrêter à la main (claude stop ${id:-<id>})"
-        failed=1
-        continue
-    fi
-    line="#$number : session $id arrêtée"
-    case "$number" in
-        *[!0-9]*)
-            echo "$line"
-            continue
-            ;;
-    esac
-    if [ -z "$issues" ]; then
-        echo "$line, colonne non lue"
-        continue
-    fi
-    if [[ "$handled" == *" $number "* ]]; then
-        echo "$line"
-        continue
-    fi
+
+# Hands an issue back to a human: column needsHuman when it was being worked
+# on (move=1), and in any case the comment that says how to start again.
+hand_back() {
+    local number="$1" line="$2" move="$3"
     handled="$handled$number "
-    status=$(status_of "$number")
-    if [ "$status" != "$STATUS_IN_PROGRESS" ] && [ "$status" != "$STATUS_READY" ]; then
-        echo "$line, issue laissée en « ${status:-hors du projet} »"
-        continue
-    fi
-    # 4. Back to a human, with the way to start again.
-    if ! set_status "$number" "$STATUS_NEEDS_HUMAN" 9>&-; then
+    if [ "$move" -eq 1 ] && ! set_status "$number" "$STATUS_NEEDS_HUMAN" < /dev/null 9>&-; then
         echo "$line, passage en « $STATUS_NEEDS_HUMAN » en échec ($SCOPE_HINT)"
         failed=1
-        continue
+        return
     fi
-    if ! gh issue comment "$number" --body "$(comment_body)" > /dev/null 9>&-; then
-        echo "$line, issue en « $STATUS_NEEDS_HUMAN », commentaire en échec"
+    [ "$move" -eq 1 ] && line="$line, issue en « $STATUS_NEEDS_HUMAN »"
+    [ "$move" -eq 1 ] || line="$line, issue laissée en « $(status_of "$number") »"
+    if ! gh issue comment "$number" --body "$(comment_body)" < /dev/null > /dev/null 9>&-; then
+        echo "$line, commentaire en échec"
         failed=1
-        continue
+        return
     fi
-    echo "$line, issue en « $STATUS_NEEDS_HUMAN »"
-done <<< "$(jq -c '.[]' <<< "$sessions")"
+    [ "$move" -eq 1 ] || line="$line, commentaire posté"
+    echo "$line"
+}
+
+# Every delivery session of this repository, busy or not, is stopped. Left
+# open: an interactive one, which has a human in front of it and may be the very
+# session running this command; and an idle one whose issue already waits for a
+# human, which does nothing and is resumed with its whole conversation once the
+# issue is back in the ready column.
+sweep() {
+    local sessions="$1" current number id kind status line
+    while read -r current; do
+        [ -n "$current" ] || continue
+        number=$(issue_of_session "$current" "$worktrees_prefix")
+        [ -n "$number" ] || continue
+        id=$(jq -r '.id // ""' <<< "$current")
+        [[ -n "$id" && "$seen" == *" $id "* ]] && continue
+        seen="$seen$id "
+        count=$((count + 1))
+        case "$number" in
+            *[!0-9]*) ;;
+            *) number=$((10#$number)) ;;
+        esac
+        owned="$owned$number "
+        kind=$(jq -r .kind <<< "$current")
+        if [ "$kind" != "background" ]; then
+            echo "#$number : session interactive${id:+ $id} laissée ouverte, à fermer à la main si besoin"
+            continue
+        fi
+        status=""
+        case "$number" in
+            *[!0-9]*) ;;
+            *) [ -z "$issues" ] || status=$(status_of "$number") ;;
+        esac
+        if [ -n "$status" ] && [ "$status" = "$STATUS_NEEDS_HUMAN" ] && [ "$(jq -r .status <<< "$current")" != "busy" ]; then
+            echo "#$number : session $id en pause, laissée ouverte pour sa reprise"
+            continue
+        fi
+        if [ -z "$id" ] || ! claude stop "$id" < /dev/null > /dev/null 2>&1 9>&-; then
+            echo "#$number : arrêt de la session${id:+ $id} en échec, à arrêter à la main (claude stop ${id:-<id>})"
+            failed=1
+            continue
+        fi
+        line="#$number : session $id arrêtée"
+        case "$number" in
+            *[!0-9]*)
+                echo "$line"
+                continue
+                ;;
+        esac
+        if [ -z "$issues" ]; then
+            echo "$line, colonne non lue"
+            continue
+        fi
+        if [[ "$handled" == *" $number "* ]]; then
+            echo "$line"
+            continue
+        fi
+        if [ "$status" = "$STATUS_IN_PROGRESS" ] || [ "$status" = "$STATUS_READY" ]; then
+            hand_back "$number" "$line" 1
+        elif [ "$(jq -r .status <<< "$current")" = "busy" ]; then
+            hand_back "$number" "$line" 0
+        else
+            echo "$line, issue laissée en « ${status:-hors du projet} »"
+        fi
+    done <<< "$(jq -c '.[]' <<< "$sessions")"
+}
+
+# 2. Stop at once what runs now.
+if ! sessions=$(sessions_json); then
+    echo "« claude agents --json » a échoué ou n'a pas rendu une liste : aucune session arrêtée. La pause reste posée ; arrête les livraisons à la main (claude agents, puis claude stop <id>)." >&2
+    exit 1
+fi
+sweep "$sessions"
+
+# 3. A pass that started before the pause may still launch a session: wait for
+# it to end, then stop what it launched.
+wait=${AUTO_DELIVER_STOP_WAIT:-60}
+if ! wait_lock "$wait"; then
+    echo "un passage de la boucle tient encore le verrou après $wait s : il a pu lancer une session après cet arrêt. Vérifie « claude agents » et relance deliver-stop dans quelques minutes."
+    failed=1
+fi
+if sessions=$(sessions_json); then
+    sweep "$sessions"
+else
+    echo "seconde lecture des sessions en échec : une session lancée par un passage en cours a pu échapper à l'arrêt. Relance deliver-stop."
+    failed=1
+fi
 [ "$count" -gt 0 ] || echo "aucune session de livraison à arrêter."
 
+# 4. A delivery left without any session (dead session) would be relaunched by
+# the first pass after the pause is lifted: hand it back as well.
+if [ -n "$issues" ]; then
+    for number in $(jq -r --arg progress "$STATUS_IN_PROGRESS" '[.[] | select(.status == $progress) | .number] | unique | .[]' <<< "$issues"); do
+        [[ "$owned" == *" $number "* ]] && continue
+        [ -d "${worktrees_prefix}$number" ] || continue
+        hand_back "$number" "#$number : sans session" 1
+    done
+fi
+
 # 5. What stays: nothing is removed, nothing is pushed.
-prs=""
+prs='[]'
 prs_ok=1
 worktrees=$(delivery_worktrees)
 if [ -n "$worktrees" ]; then
@@ -159,7 +212,10 @@ if [ -n "$worktrees" ]; then
 fi
 while read -r worktree; do
     [ -n "$worktree" ] || continue
-    branch=$(worktree_branch "$worktree")
+    if [ ! -d "$worktree" ] || ! branch=$(worktree_branch "$worktree" 2> /dev/null); then
+        echo "$(basename "$worktree") : dossier absent, worktree à oublier par « git worktree prune »"
+        continue
+    fi
     pr=$(jq -r --arg branch "$branch" 'first(.[] | select(.headRefName == $branch) | .number) // ""' <<< "$prs")
     echo "en place : $(basename "$worktree"), branche $branch${pr:+, PR #$pr}"
 done <<< "$worktrees"

@@ -37,4 +37,8 @@ if matches '\bgh\b[^;&|]*\bpr(\s+-{1,2}[^\s=]+((=|\s+)(?!-)[^\s;&|]+)?)*\s+merge
     block "jamais de fusion : la fusion revient à l'utilisateur."
 fi
 
+if matches "\bdeliver-stop\b$segment\s--resume$end|\brm\b$segment\bdeliver\.paused\b"; then
+    block "lever la pause de l'arrêt d'urgence revient à l'humain (/deliver:auto resume)."
+fi
+
 exit 0

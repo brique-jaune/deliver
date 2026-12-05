@@ -187,7 +187,7 @@ pause_notice() {
     file=$(pause_file) || return 1
     [ -e "$file" ] || return 1
     since=$(head -n 1 "$file" 2> /dev/null || true)
-    echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume."
+    echo "boucle en pause${since:+ depuis $since} ($file) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $file."
 }
 
 delivery_worktrees() {

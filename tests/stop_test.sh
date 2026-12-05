@@ -29,12 +29,13 @@ sessions() {
 }
 
 test_stop_pauses_the_loop_and_stops_every_delivery_session() {
-    local busy paused human output code=0
+    local busy paused human cut output code=0
     busy=$(add_worktree deliver-68)
     paused=$(add_worktree deliver-69)
     human=$(add_worktree deliver-72)
+    cut=$(add_worktree deliver-74)
     mkdir -p "$SANDBOX/main/src"
-    issues "68:In progress" "69:Needs human" "70:Ready" "73:In review"
+    issues "68:In progress" "69:Needs human" "70:Ready" "73:In review" "74:Needs human"
     sessions "$(session a1 "$busy" "deliver #68" background busy working)" \
         "$(session a2 "$paused/src" "deliver #69" background idle "done")" \
         "$(session a3 "$SANDBOX/main/src" "deliver #70" background busy working)" \
@@ -42,14 +43,16 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
         "$(session a5 "$SANDBOX/other/.claude/worktrees/deliver-68" "deliver #68" background busy working)" \
         "$(session a6 "$SANDBOX/other" "deliver #70" background busy working)" \
         "$(session a7 "$human" "deliver #72" interactive busy working)" \
-        "$(session a8 "$SANDBOX/main" "deliver #73" background idle "done")"
+        "$(session a8 "$SANDBOX/main" "deliver #73" background idle "done")" \
+        "$(session a9 "$cut" "deliver #74" background busy working)"
     output=$("$STOP") || code=$?
     assert_eq "0" "$code" "code de sortie"
     [ -f "$(pause_path)" ] || fail "fichier de pause absent"
     assert_contains "$(stub_log)" "claude stop a1" "session busy arrêtée"
-    assert_contains "$(stub_log)" "claude stop a2" "session en pause arrêtée"
     assert_contains "$(stub_log)" "claude stop a3" "session nommée arrêtée"
     assert_contains "$(stub_log)" "claude stop a8" "session finie arrêtée"
+    assert_contains "$(stub_log)" "claude stop a9" "session busy d'une issue en pause arrêtée"
+    assert_not_contains "$(stub_log)" "claude stop a2" "session en pause gardée pour sa reprise"
     assert_not_contains "$(stub_log)" "claude stop a4" "session hors livraison gardée"
     assert_not_contains "$(stub_log)" "claude stop a5" "worktree d'un autre dépôt gardé"
     assert_not_contains "$(stub_log)" "claude stop a6" "session d'un autre dépôt gardée"
@@ -58,26 +61,112 @@ test_stop_pauses_the_loop_and_stops_every_delivery_session() {
     assert_contains "$(stub_log)" "gh issue view 70 --json url" "colonne de 70"
     assert_not_contains "$(stub_log)" "gh issue view 69" "69 déjà en pause"
     assert_not_contains "$(stub_log)" "gh issue view 73" "73 en revue"
+    assert_not_contains "$(stub_log)" "gh issue view 74" "74 déjà en pause"
     assert_contains "$(stub_log)" "$(status_call "Needs human")" "passage en pause"
     assert_contains "$(stub_log)" "gh issue comment 68 --body <!-- deliver:stopped -->" "commentaire sur 68"
     assert_contains "$(stub_log)" "gh issue comment 70 --body <!-- deliver:stopped -->" "commentaire sur 70"
+    assert_contains "$(stub_log)" "gh issue comment 74 --body <!-- deliver:stopped -->" "commentaire sur 74, coupée en plein travail"
     assert_not_contains "$(stub_log)" "gh issue comment 69" "aucun commentaire sur 69"
     assert_not_contains "$(stub_log)" "gh issue comment 73" "aucun commentaire sur 73"
     assert_contains "$(stub_log)" "/deliver:auto resume" "consigne de reprise"
     assert_contains "$(stub_log)" "remets le ticket en « Ready »" "colonne de relance"
     assert_contains "$output" "pause posée ($(pause_path))" "pause annoncée"
     assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human »" "68"
-    assert_contains "$output" "#69 : session a2 arrêtée, issue laissée en « Needs human »" "69"
+    assert_contains "$output" "#69 : session a2 en pause, laissée ouverte pour sa reprise" "69"
     assert_contains "$output" "#70 : session a3 arrêtée, issue en « Needs human »" "70"
     assert_contains "$output" "#73 : session a8 arrêtée, issue laissée en « In review »" "73"
+    assert_contains "$output" "#74 : session a9 arrêtée, issue laissée en « Needs human », commentaire posté" "74"
     assert_contains "$output" "#72 : session interactive a7 laissée ouverte" "session interactive"
+}
+
+test_sessions_launched_while_waiting_are_stopped_too() {
+    local first second output
+    first=$(add_worktree deliver-68)
+    second=$(add_worktree deliver-69)
+    issues "68:In progress" "69:Ready"
+    stub_output claude.agents.1 "[$(session a1 "$first" "deliver #68" background busy working)]"
+    stub_output claude.agents.2 "[$(session a1 "$first" "deliver #68" background busy working),$(session b2 "$second" "deliver #69" background busy working)]"
+    output=$("$STOP")
+    assert_eq "1" "$(grep -c "^claude stop a1" "$STUB_LOG")" "a1 arrêtée une fois"
+    assert_contains "$(stub_log)" "claude stop b2" "session lancée par le passage en cours"
+    assert_contains "$output" "#69 : session b2 arrêtée, issue en « Needs human »" "69"
+}
+
+test_delivery_without_session_is_handed_back() {
+    local output
+    add_worktree deliver-68 > /dev/null
+    issues "68:In progress" "69:In progress" "70:Ready"
+    sessions
+    output=$("$STOP")
+    assert_contains "$(stub_log)" "gh issue view 68 --json url" "colonne de 68"
+    assert_contains "$(stub_log)" "gh issue comment 68 --body <!-- deliver:stopped -->" "commentaire sur 68"
+    assert_not_contains "$(stub_log)" "gh issue view 69" "69 : le travail d'un humain"
+    assert_not_contains "$(stub_log)" "gh issue view 70" "70 : rien de lancé"
+    assert_contains "$output" "#68 : sans session, issue en « Needs human »" "compte rendu"
+}
+
+test_delivery_with_an_open_session_is_not_handed_back() {
+    local worktree output
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a7 "$worktree" "deliver #68" interactive busy working)"
+    output=$("$STOP")
+    assert_not_contains "$(stub_log)" "gh project item-edit" "colonne gardée"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+    assert_not_contains "$output" "sans session" "pas vue sans session"
+}
+
+test_failed_column_change_is_reported() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
+    stub_exit gh.project-item-edit 1
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "#68 : session a1 arrêtée, passage en « Needs human » en échec" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+}
+
+test_failed_comment_is_reported() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    issues "68:In progress"
+    sessions "$(session a1 "$worktree" "deliver #68" background busy working)"
+    stub_exit gh.issue-comment 1
+    output=$("$STOP") || code=$?
+    assert_eq "1" "$code" "code de sortie"
+    assert_contains "$output" "#68 : session a1 arrêtée, issue en « Needs human », commentaire en échec" "compte rendu"
+}
+
+test_leading_zero_number_does_not_break_the_stop() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-07)
+    issues "7:In progress"
+    sessions "$(session a1 "$worktree" "deliver #07" background busy working)"
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$(stub_log)" "claude stop a1" "arrêt"
+    assert_contains "$output" "Rien n'a été supprimé ni poussé." "rapport complet"
+}
+
+test_removed_worktree_directory_does_not_cut_the_report() {
+    local worktree output code=0
+    worktree=$(add_worktree deliver-68)
+    rm -rf "$worktree"
+    issues "68:Needs human"
+    sessions
+    output=$("$STOP") || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$output" "deliver-68 : dossier absent" "worktree sans dossier"
+    assert_contains "$output" "Rien n'a été supprimé ni poussé." "rapport complet"
 }
 
 test_stop_lists_what_stays_in_place() {
     local output
     add_worktree deliver-68 feat/widget > /dev/null
     add_worktree deliver-69 > /dev/null
-    issues "68:In progress"
+    issues "68:In review"
     sessions
     stub_output gh.pr-list '[{"number":5,"headRefName":"feat/widget"},{"number":6,"headRefName":"feat/elsewhere"}]'
     output=$("$STOP")
@@ -166,7 +255,7 @@ test_stop_waits_for_a_running_pass() {
     output=$(AUTO_DELIVER_STOP_WAIT=1 "$STOP" 8>&-) || code=$?
     exec 8>&-
     assert_eq "1" "$code" "code de sortie"
-    assert_contains "$output" "un passage de la boucle tient encore le verrou" "verrou signalé"
+    assert_contains "$output" "un passage de la boucle tient encore le verrou après 1 s" "verrou signalé"
     assert_contains "$output" "relance deliver-stop" "consigne"
     assert_contains "$(stub_log)" "claude stop a1" "arrêt quand même"
 }
@@ -216,6 +305,7 @@ test_check_fails_during_pause() {
     assert_eq "1" "$code" "code de sortie"
     assert_contains "$output" "boucle en pause depuis 2026-12-05T09:00:00Z" "message"
     assert_contains "$output" "/deliver:auto resume" "consigne"
+    assert_contains "$output" "rm $(pause_path)" "autre consigne"
 }
 
 test_check_sees_the_pause_from_a_worktree() {
@@ -233,6 +323,7 @@ test_resume_removes_the_pause() {
     [ ! -e "$(pause_path)" ] || fail "fichier de pause encore là"
     assert_contains "$output" "pause retirée" "compte rendu"
     assert_contains "$output" "« Ready »" "consigne de relance"
+    assert_contains "$output" "retouche" "relances automatiques annoncées"
     assert_eq "" "$(stub_log)" "aucun appel"
 }
 

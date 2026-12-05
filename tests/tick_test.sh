@@ -674,7 +674,7 @@ test_paused_loop_does_nothing() {
     transcript_aged a1 50
     output=$("$TICK") || code=$?
     assert_eq "0" "$code" "code de sortie"
-    assert_eq "boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume." "$output" "compte rendu"
+    assert_eq "boucle en pause depuis 2026-12-05T09:00:00Z ($SANDBOX/main/.git/deliver.paused) : rien n'est lancé, repris ni arrêté. Pour reprendre : /deliver:auto resume, ou rm $SANDBOX/main/.git/deliver.paused." "$output" "compte rendu"
     assert_eq "" "$(stub_log)" "aucun appel à gh ni à claude"
     assert_eq "1" "$(git -C "$SANDBOX/main" worktree list | grep -c deliver-69)" "aucun ménage"
 }
@@ -687,6 +687,16 @@ test_paused_loop_is_seen_from_a_worktree() {
     output=$(cd "$worktree" && unset AUTO_DELIVER_ROOT && "$TICK")
     assert_contains "$output" "boucle en pause" "pause vue"
     assert_not_contains "$(stub_log)" "claude" "aucun appel à claude"
+}
+
+test_paused_loop_says_so_despite_an_invalid_config() {
+    local output code=0
+    pause_loop
+    config_set 'del(.statuses.done)'
+    output=$("$TICK" 2>&1) || code=$?
+    assert_eq "0" "$code" "code de sortie"
+    assert_contains "$output" "boucle en pause" "pause signalée"
+    assert_not_contains "$output" "statuses.done" "configuration non lue"
 }
 
 test_paused_dry_run_says_so() {

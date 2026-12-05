@@ -34,7 +34,8 @@ destructive=("git push --force" "git push origin -f" "git push origin +feat/x" "
     "git push --del origin x" "git push --prune origin" "git push --mir origin"
     "git clean --force -d" "git clean -d --force" "git clean -xf" "git clean --forc"
     "git reset --har HEAD~1" "git reset --ha" "git reset --h" "git reset --hard=HEAD"
-    "gh pr --repo a/b merge 5" "gh -R a/b pr merge 5" "gh pr merge --squash 5" "git status && gh pr merge 3")
+    "gh pr --repo a/b merge 5" "gh -R a/b pr merge 5" "gh pr merge --squash 5" "git status && gh pr merge 3"
+    "deliver-stop --resume" "cd . && deliver-stop --resume" "rm -f ../../../.git/deliver.paused")
 
 test_main_repository_is_not_guarded() {
     local command
@@ -74,6 +75,14 @@ test_destructive_git_and_merge_are_blocked() {
     done
     assert_blocked "$worktree/sub" "cd .. && git push --force" "--force"
     assert_blocked "$worktree" "gh pr merge 12" "fusion"
+}
+
+test_emergency_stop_is_allowed() {
+    local worktree
+    worktree=$(delivery_worktree)
+    assert_allowed "$worktree" "deliver-stop"
+    assert_allowed "$worktree" "deliver-stop --check"
+    assert_blocked "$worktree" "deliver-stop --resume" "pause"
 }
 
 test_ordinary_commands_are_allowed() {
