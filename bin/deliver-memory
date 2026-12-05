@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# What one delivery learnt about the repository, for the next ones: one note per
+# file, its first line the summary, and an index of the summaries that every
+# delivery reads at scoping. It lives in the common git directory of the target
+# repository: outside every working tree, never versioned, shared by all the
+# worktrees. The caps keep the index short and the notes to pointers.
+MAX_NOTES=30
+MAX_SUMMARY=150
+MAX_NOTE_BYTES=1500
+
+usage() {
+    echo "usage : deliver-memory path | index | show <nom>... | write <nom> <fichier> | remove <nom>... | due | tidied" >&2
+    exit 1
+}
+
+memory_dir() {
+    local root
+    root=$(main_root) || { echo "pas dans un dépôt git" >&2; exit 1; }
+    echo "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/deliver-memory"
+}
+
+valid_name() {
+    case "$1" in
+        index | '' | -* | *[!a-z0-9-]*) return 1 ;;
+    esac
+    [ "${#1}" -le 60 ]
+}
+
+summary_of() {
+    sed -n '/[^[:space:]]/{s/^#* *//;s/[[:space:]]*$//;p;q;}' "$1"
+}
+
+notes() {
+    find "$dir" -maxdepth 1 -name '*.md' ! -name index.md -printf '%f\n' | sed 's/\.md$//' | LC_ALL=C sort
+}
+
+write_index() {
+    local name tmp
+    tmp="$dir/.index.tmp"
+    {
+        if [ -n "$(notes)" ]; then
+            printf '# Mémoire des livraisons\n\n'
+            for name in $(notes); do
+                printf -- '- `%s` : %s\n' "$name" "$(summary_of "$dir/$name.md")"
+            done
+        fi
+    } > "$tmp"
+    mv "$tmp" "$dir/index.md"
+}
+
+lock() {
+    mkdir -p "$dir"
+    exec 8> "$dir/.lock"
+    flock 8
+}
+
+write_note() {
+    local name="$1" file="$2" summary length bytes count
+    valid_name "$name" || { echo "nom de note invalide : $name (minuscules, chiffres et tirets, 60 caractères au plus, pas « index »)" >&2; exit 1; }
+    [ -r "$file" ] || { echo "fichier illisible : $file" >&2; exit 1; }
+    summary=$(summary_of "$file")
+    [ -n "$summary" ] || { echo "note sans résumé : sa première ligne non vide le donne" >&2; exit 1; }
+    length=$(jq -Rr 'length' <<< "$summary")
+    if [ "$length" -gt "$MAX_SUMMARY" ]; then
+        echo "résumé trop long : $length caractères, $MAX_SUMMARY au plus" >&2
+        exit 1
+    fi
+    bytes=$(wc -c < "$file")
+    if [ "$bytes" -gt "$MAX_NOTE_BYTES" ]; then
+        echo "note trop longue : $bytes octets, $MAX_NOTE_BYTES au plus ; garder des pointeurs (chemin:ligne, #issue, PR) plutôt que recopier" >&2
+        exit 1
+    fi
+    lock
+    count=$(notes | wc -l)
+    if [ ! -e "$dir/$name.md" ] && [ "$count" -ge "$MAX_NOTES" ]; then
+        echo "mémoire pleine ($MAX_NOTES notes) : fusionne cette leçon dans une note proche ou lance /deliver:memory" >&2
+        exit 1
+    fi
+    cp "$file" "$dir/.$name.tmp"
+    mv "$dir/.$name.tmp" "$dir/$name.md"
+    write_index
+    count=$(notes | wc -l)
+    echo "note $name écrite ($count/$MAX_NOTES)"
+}
+
+remove_notes() {
+    local name status=0
+    lock
+    for name in "$@"; do
+        if valid_name "$name" && [ -e "$dir/$name.md" ]; then
+            rm -f "$dir/$name.md"
+            echo "note $name retirée"
+        else
+            echo "note absente : $name" >&2
+            status=1
+        fi
+    done
+    write_index
+    return "$status"
+}
+
+show_notes() {
+    local name status=0
+    for name in "$@"; do
+        if valid_name "$name" && [ -e "$dir/$name.md" ]; then
+            [ "$#" -eq 1 ] || echo "--- $name ---"
+            cat "$dir/$name.md"
+        else
+            echo "note absente : $name" >&2
+            status=1
+        fi
+    done
+    return "$status"
+}
+
+due() {
+    local days stamp=0
+    load_config || exit 2
+    days=$(config_get .memory.tidyDays)
+    [ -d "$dir" ] && [ -n "$(notes)" ] || return 1
+    if [ -r "$dir/.tidied" ]; then
+        stamp=$(cat "$dir/.tidied")
+        case "$stamp" in '' | *[!0-9]*) stamp=0 ;; esac
+    fi
+    [ $(($(date +%s) - stamp)) -ge $((days * 86400)) ]
+}
+
+[ "$#" -ge 1 ] || usage
+command="$1"
+shift
+dir=$(memory_dir)
+case "$command" in
+    path)
+        [ "$#" -eq 0 ] || usage
+        echo "$dir"
+        ;;
+    index)
+        [ "$#" -eq 0 ] || usage
+        [ ! -r "$dir/index.md" ] || cat "$dir/index.md"
+        ;;
+    show)
+        [ "$#" -ge 1 ] || usage
+        show_notes "$@"
+        ;;
+    write)
+        [ "$#" -eq 2 ] || usage
+        write_note "$1" "$2"
+        ;;
+    remove)
+        [ "$#" -ge 1 ] || usage
+        remove_notes "$@"
+        ;;
+    due)
+        [ "$#" -eq 0 ] || usage
+        due
+        ;;
+    tidied)
+        [ "$#" -eq 0 ] || usage
+        mkdir -p "$dir"
+        date +%s > "$dir/.tidied"
+        ;;
+    *)
+        usage
+        ;;
+esac

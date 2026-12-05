@@ -23,7 +23,7 @@ test_valid_config_passes() {
 }
 
 test_full_config_passes() {
-    config_set '.board.statusField = "Étape" | .loop = {interval: "1h", maxParallel: 3, stallMinutes: 30} | .commands += {worktreeSetup: "make setup", resume: "make start", stop: "make stop", e2e: "make e2e", testUrls: "echo url", reviewUrl: "echo url", custom: "echo"} | .conventions = ["AGENTS.md", "docs/"] | .taskWorktreeLinks = ["node_modules"] | .branchPrefixes = ["feat", "fix"] | .language = "fr"'
+    config_set '.board.statusField = "Étape" | .loop = {interval: "1h", maxParallel: 3, stallMinutes: 30} | .memory = {tidyDays: 14} | .commands += {worktreeSetup: "make setup", resume: "make start", stop: "make stop", e2e: "make e2e", testUrls: "echo url", reviewUrl: "echo url", custom: "echo"} | .conventions = ["AGENTS.md", "docs/"] | .taskWorktreeLinks = ["node_modules"] | .branchPrefixes = ["feat", "fix"] | .language = "fr"'
     "$CONFIG_BIN" check > /dev/null 2>&1
     assert_eq "0" "$?" "code de sortie"
 }
@@ -46,6 +46,9 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.loop.maxParallel = 0' "loop.maxParallel"
     assert_invalid '.loop.stallMinutes = -1' "loop.stallMinutes"
     assert_invalid '.loop.stallMinutes = "45"' "loop.stallMinutes"
+    assert_invalid '.memory = 7' "memory : objet attendu"
+    assert_invalid '.memory.tidyDays = 0' "memory.tidyDays"
+    assert_invalid '.memory.tidyDays = "7"' "memory.tidyDays"
     assert_invalid 'del(.commands.verify)' "commands.verify"
     assert_invalid '.commands.verify = ""' "commands.verify"
     assert_invalid 'del(.commands)' "commands.verify"
@@ -100,6 +103,7 @@ test_defaults_fill_missing_keys() {
     assert_eq "5m" "$("$CONFIG_BIN" get .loop.interval)" "interval"
     assert_eq "2" "$("$CONFIG_BIN" get .loop.maxParallel)" "maxParallel"
     assert_eq "45" "$("$CONFIG_BIN" get .loop.stallMinutes)" "stallMinutes"
+    assert_eq "7" "$("$CONFIG_BIN" get .memory.tidyDays)" "tidyDays"
     assert_eq "fr" "$("$CONFIG_BIN" get .language)" "language"
     assert_eq "[]" "$("$CONFIG_BIN" get '.conventions | tojson')" "conventions"
     assert_eq "[]" "$("$CONFIG_BIN" get '.taskWorktreeLinks | tojson')" "taskWorktreeLinks"
@@ -250,6 +254,7 @@ test_show_lists_files_and_effective_values_with_their_origin() {
     assert_contains "$output" 'loop.interval = "10m" (dépôt)' "loop du dépôt"
     assert_contains "$output" 'loop.maxParallel = 5 (local)' "surcharge locale"
     assert_contains "$output" 'loop.stallMinutes = 45 (défaut)' "défaut de loop"
+    assert_contains "$output" 'memory.tidyDays = 7 (défaut)' "défaut de memory"
     assert_contains "$output" 'conventions = ["AGENTS.md","docs/"] (dépôt)' "tableau"
     assert_contains "$output" 'commands.verify = "true" (dépôt)' "commande"
 }
