@@ -28,6 +28,16 @@ global_pause_file() {
     echo "$(deliver_state_dir)/paused"
 }
 
+# Prints one line saying the machine is paused, and since when, or fails when it
+# is not. The file holds the UTC time it was put at (none when put by touch).
+global_pause_notice() {
+    local file since
+    file=$(global_pause_file)
+    [ -e "$file" ] || return 1
+    since=$(pause_since "$file")
+    echo "machine en pause${since:+ depuis $since} ($file) : aucun passage ne lance, reprend ni arrête rien. Pour reprendre : /deliver:auto resume."
+}
+
 worker_lock_file() {
     echo "$(deliver_state_dir)/worker.lock"
 }

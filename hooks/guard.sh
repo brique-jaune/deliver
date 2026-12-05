@@ -40,5 +40,9 @@ fi
 if matches "\bdeliver-stop\b$segment\s--resume$end|\brm\b$segment\bdeliver\.paused\b"; then
     block "lever la pause de l'arrêt d'urgence revient à l'humain (/deliver:auto resume)."
 fi
+# The pause of the whole machine: only reading it (status) is left.
+if matches "\bdeliver-pause\b(?!\s+status(?=\s|$|[;&|)]))|\brm\b$segment\bdeliver/+paused\b"; then
+    block "mettre en pause ou reprendre la machine revient à l'humain (/deliver:auto pause, /deliver:auto resume)."
+fi
 
 exit 0
