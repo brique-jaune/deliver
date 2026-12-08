@@ -897,4 +897,20 @@ test_invalid_config_still_pauses_and_stops() {
     assert_contains "$output" "#68 : session a1 arrêtée, colonne non lue" "compte rendu"
 }
 
+test_preparation_session_is_stopped_and_marked_due() {
+    local worktree output
+    worktree="$SANDBOX/main/.claude/worktrees/deliver-prepare-68"
+    git -C "$SANDBOX/main" worktree add -q --detach "$worktree" main
+    config_set '.statuses.toDefine = "To be defined" | .statuses.backlog = "Backlog"'
+    issues "68:To be defined"
+    sessions "$(session p1 "$worktree" "deliver-prepare widgets#68" background busy working)"
+    output=$("$STOP")
+    assert_contains "$(stub_log)" "claude stop p1" "préparation arrêtée"
+    assert_contains "$output" "#68 : préparation arrêtée (session p1), relancée à la reprise" "compte rendu"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "colonne gardée"
+    assert_not_contains "$(stub_log)" "gh issue comment" "aucun commentaire"
+    assert_eq "due" "$(cat "$XDG_STATE_HOME/deliver/prepare/acme__widgets__68" 2>/dev/null)" "relance due"
+    [ -d "$worktree" ] || fail "worktree laissé au passage"
+}
+
 run_tests

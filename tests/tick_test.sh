@@ -2064,4 +2064,27 @@ test_overview_changes_nothing() {
     assert_not_contains "$(stub_log)" "teardown" "aucun ménage"
 }
 
+prepare_worktree_of() {
+    git -C "$SANDBOX/main" worktree add -q --detach "$SANDBOX/main/.claude/worktrees/deliver-prepare-$1" main
+    echo "$SANDBOX/main/.claude/worktrees/deliver-prepare-$1"
+}
+
+test_running_preparation_takes_a_place() {
+    local worktree output
+    worktree=$(prepare_worktree_of 70)
+    issues 68
+    sessions "$(named_session p1 "$worktree" "deliver-prepare widgets#70" background busy working)"
+    output=$(AUTO_DELIVER_MAX=1 "$TICK")
+    assert_contains "$output" "#68 en attente (plafond)" "place prise par la préparation"
+    assert_not_contains "$(stub_log)" "claude stop p1" "préparation laissée"
+}
+
+test_preparation_session_is_not_the_delivery() {
+    local output
+    issues 68
+    sessions "$(named_session p1 "$SANDBOX/main" "deliver-prepare widgets#68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "livraison lancée malgré la préparation"
+}
+
 run_tests

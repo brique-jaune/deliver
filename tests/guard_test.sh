@@ -174,4 +174,12 @@ test_ordinary_commands_are_allowed() {
     done
 }
 
+test_guard_applies_in_a_preparation_worktree() {
+    local worktree
+    worktree="$SANDBOX/main/.claude/worktrees/deliver-prepare-68"
+    git -C "$SANDBOX/main" worktree add -q --detach "$worktree" main
+    assert_blocked "$worktree" "gh pr merge 5" "jamais de fusion"
+    assert_blocked "$worktree" "git reset --hard"
+}
+
 run_tests

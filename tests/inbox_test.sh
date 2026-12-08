@@ -123,4 +123,15 @@ test_collect_without_repository() {
     assert_eq "" "$(stub_log)" "aucun appel"
 }
 
+test_collect_puts_to_define_issues_only_when_configured() {
+    register
+    stub_output gh.api-graphql "$(items_page "$(item_node 68 "To be defined")" "$(item_node 69 Backlog)")"
+    "$COLLECT" boards
+    [ ! -f "$(inbox)/acme__widgets__68" ] || fail "colonne sans rôle ignorée"
+    config_set '.statuses.toDefine = "To be defined" | .statuses.backlog = "Backlog"'
+    "$COLLECT" boards
+    assert_contains "$(cat "$(inbox)/acme__widgets__68" 2>/dev/null)" " sweep To be defined" "issue à définir déposée"
+    [ ! -f "$(inbox)/acme__widgets__69" ] || fail "backlog pas balayé"
+}
+
 run_tests

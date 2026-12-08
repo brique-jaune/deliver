@@ -432,12 +432,35 @@ session_name() {
     echo "deliver ${1#*/}#$2"
 }
 
+# The session that prepares an issue ($2) of a repository ($1, with or without
+# owner): /deliver:prepare --auto, launched by the loop.
+prepare_session_name() {
+    echo "deliver-prepare ${1#*/}#$2"
+}
+
+# The throwaway worktree, detached, where an issue ($2) of a main repository
+# ($1) is prepared: under hooks/guard.sh like the deliveries, away from the
+# human's working tree.
+prepare_worktree() {
+    echo "$1/.claude/worktrees/deliver-prepare-$2"
+}
+
+# The launch mark of the preparation of an issue ($2) of a repository ($1): the
+# UTC time of the last launch, or "due" when a preparation is owed (stopped by
+# an emergency stop).
+prepare_mark() {
+    echo "$(deliver_state_dir)/prepare/$(inbox_key "$1" "$2")"
+}
+
 # The number in a session name, `deliver <repo>#N` for this repository ($2,
 # with or without owner) or the former `deliver #N`; nothing otherwise.
 issue_of_name() {
     local name="$1" repo="${2#*/}" number=""
     case "$name" in
         "deliver #"*) number=${name#deliver #} ;;
+        "deliver-prepare $repo#"*)
+            [ -z "$repo" ] || number="prepare-${name#"deliver-prepare $repo#"}"
+            ;;
         *)
             if [ -n "$repo" ]; then
                 case "$name" in
@@ -458,6 +481,10 @@ issue_of_session() {
     cwd=$(jq -r .cwd <<< "$1")
     name=$(jq -r .name <<< "$1")
     case "$cwd" in
+        "${prefix}prepare-"*)
+            number=${cwd#"${prefix}prepare-"}
+            number="prepare-${number%%/*}"
+            ;;
         "$prefix"*)
             number=${cwd#"$prefix"}
             number=${number%%/*}
