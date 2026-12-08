@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck source=lib/deliver.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
+
+# The fingerprint /deliver:prepare writes in the marker of an issue body: the
+# same computation as the loop's, in one place.
+if [ "$#" -ne 2 ] || [ "$1" != "sha" ]; then
+    echo "usage : deliver-prepared sha <fichier du corps>" >&2
+    exit 1
+fi
+if ! prepared_sha "$2"; then
+    echo "fichier illisible : $2" >&2
+    exit 1
+fi

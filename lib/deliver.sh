@@ -594,5 +594,47 @@ review_activity() {
         "{pr: \$pr, issue: \$issue} | $REVIEW_ACTIVITY_FILTER"
 }
 
+# The fingerprint of a prepared issue body (the file $1), first line (the
+# marker) left out, as /deliver:prepare writes it in its marker: carriage
+# returns, trailing spaces and blank lines do not count, so that GitHub's
+# normalisations do not change it.
+prepared_sha() {
+    [ -f "$1" ] || return 1
+    tail -n +2 "$1" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-12
+}
+
+# What the loop does with an issue of the toDefine column (see "Tri d'une
+# issue en toDefine" in docs/design.md). $2 is the launch mark: empty, the UTC
+# time of the last launch, or "due". Reads the issue once and prints failed (a
+# launch left no newer marker), new (to prepare), "waiting <n>" (questions
+# pending) or idle; fails when GitHub cannot be read.
+PREPARE_STATE_FILTER='
+def human: (.authorAssociation as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+    and ((.body // "") | test("^\\s*<!-- deliver:") | not);
+def failure: (.body // "") | test("^\\s*<!-- deliver:prepare-(stalled|failed) -->");
+((.body // "") | gsub("\r"; "") | split("\n")) as $lines
+| ($lines[0] // "") as $first
+| (if ($first | startswith("<!-- deliver:prepared")) then
+        {sha: ($first | capture("sha=(?<v>[0-9a-f]+)").v // null), at: ($first | capture("at=(?<v>[^ ]+)").v // null)}
+    else null end) as $marker
+| if $mark == "due" then "new"
+  elif $mark != "" and ($marker == null or ($marker.at // "") < $mark) then "failed"
+  elif $marker == null or $marker.sha == null or $marker.sha != $sha then "new"
+  elif [.comments[]? | select(.createdAt > ($marker.at // "") and (human or failure))] | length > 0 then "new"
+  else (($lines[1] // "") | capture("(?<n>[0-9]+) question").n // null) as $n
+    | if $n != null and ($n | tonumber) > 0 then "waiting \($n | tonumber)" else "idle" end
+  end'
+
+prepare_state() {
+    local number="$1" mark="${2:-}" issue file sha
+    issue=$(gh issue view "$number" --json body,comments 9>&-) || return 1
+    jq -e 'type == "object"' <<< "$issue" > /dev/null 2>&1 || return 1
+    file=$(mktemp) || return 1
+    jq -r '.body // ""' <<< "$issue" > "$file"
+    sha=$(prepared_sha "$file")
+    rm -f "$file"
+    jq -r --arg mark "$mark" --arg sha "$sha" "$PREPARE_STATE_FILTER" <<< "$issue"
+}
+
 # shellcheck source=lib/machine.sh
 source "$DELIVER_LIB_DIR/machine.sh"
