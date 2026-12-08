@@ -278,6 +278,8 @@ enter_repo() {
     STATUS_NEEDS_HUMAN=$(config_get .statuses.needsHuman)
     STATUS_IN_REVIEW=$(config_get .statuses.inReview)
     STATUS_DONE=$(config_get .statuses.done)
+    STATUS_TO_DEFINE=$(config_get '.statuses.toDefine // ""')
+    STATUS_BACKLOG=$(config_get '.statuses.backlog // ""')
     REPO_NAME_CACHE=${R_NAME[i]}
     repo=${R_NAME[i]}
     root=${R_PATH[i]}

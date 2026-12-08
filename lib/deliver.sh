@@ -58,12 +58,16 @@ def loop_error($key; $value):
 
 DELIVER_VALIDATION="$DELIVER_RULES"'
 def roles: ["ready", "inProgress", "needsHuman", "inReview", "done"];
+def optional_roles: ["toDefine", "backlog"];
+def present($role): (.statuses | type) == "object" and (.statuses | has($role));
 check(.board.owner; filled; "board.owner : chaîne non vide attendue"),
 check(.board.number; positive; "board.number : entier positif attendu"),
 check(.board.statusField; name; "board.statusField : chaîne non vide sans guillemet droit (\") attendue"),
 (roles[] as $role | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
-((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
-    | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
+(optional_roles[] as $role | select(present($role)) | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
+(if present("toDefine") != present("backlog") then "statuses.toDefine et statuses.backlog : les deux ou aucun" else empty end),
+((at([(roles + optional_roles)[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
+    | if ($names | unique | length) < ($names | length) then "statuses : les colonnes doivent être distinctes" else empty end),
 (.loop | if type == "object" then loop_error("stallMinutes"; .stallMinutes) else "loop : objet attendu" end),
 check(.memory; type == "object"; "memory : objet attendu"),
 check(.memory.tidyDays; positive and . <= 3650; "memory.tidyDays : entier de 1 à 3650 attendu"),
@@ -205,6 +209,8 @@ load_config() {
     STATUS_NEEDS_HUMAN=$(config_get .statuses.needsHuman)
     STATUS_IN_REVIEW=$(config_get .statuses.inReview)
     STATUS_DONE=$(config_get .statuses.done)
+    STATUS_TO_DEFINE=$(config_get '.statuses.toDefine // ""')
+    STATUS_BACKLOG=$(config_get '.statuses.backlog // ""')
 }
 
 lock_file() {

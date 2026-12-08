@@ -119,6 +119,49 @@ test_check_names_missing_statuses() {
     assert_not_contains "$output" "« Ready »" "statut présent"
 }
 
+to_define_columns() {
+    config_set '.statuses.toDefine = "To be defined" | .statuses.backlog = "Backlog"'
+}
+
+test_to_define_roles_are_mapped_to_columns() {
+    local role
+    stub_repo
+    to_define_columns
+    for role in toDefine to_define to-define; do
+        : > "$STUB_LOG"
+        "$STATUS" 68 "$role" > /dev/null
+        assert_eq "0" "$?" "code de sortie de $role"
+        assert_contains "$(stub_log)" "$(status_call "To be defined")" "$role"
+    done
+    : > "$STUB_LOG"
+    "$STATUS" 68 backlog > /dev/null
+    assert_eq "0" "$?" "code de sortie de backlog"
+    assert_contains "$(stub_log)" "$(status_call Backlog)" "backlog"
+}
+
+test_to_define_role_is_refused_when_not_configured() {
+    local role output
+    stub_repo
+    for role in toDefine backlog; do
+        output=$("$STATUS" 68 "$role" 2>&1)
+        assert_eq "1" "$?" "code de sortie de $role"
+        assert_contains "$output" "statut inconnu" "message de $role"
+    done
+}
+
+test_check_names_missing_to_define_columns() {
+    local output
+    to_define_columns
+    fields "$all_options"',{"id":"o6","name":"Backlog"}'
+    output=$("$STATUS" --check 2>&1)
+    assert_eq "1" "$?" "code de sortie"
+    assert_contains "$output" "« To be defined »" "colonne absente"
+    assert_not_contains "$output" "« Backlog »" "colonne présente"
+    fields "$all_options"',{"id":"o6","name":"Backlog"},{"id":"o7","name":"To be defined"}'
+    "$STATUS" --check > /dev/null 2>&1
+    assert_eq "0" "$?" "projet complet"
+}
+
 test_check_reports_unreadable_project() {
     local output
     stub_exit gh.project-field-list 1

@@ -40,7 +40,7 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.statuses.inProgress = ""' "statuses.inProgress"
     assert_invalid '.statuses.needsHuman = 3' "statuses.needsHuman"
     assert_invalid 'del(.statuses)' "statuses.done"
-    assert_invalid '.statuses.inReview = "Ready"' "statuses : les cinq colonnes doivent être distinctes"
+    assert_invalid '.statuses.inReview = "Ready"' "statuses : les colonnes doivent être distinctes"
     assert_invalid '.loop = 3' "loop : objet attendu"
     assert_invalid '.loop.stallMinutes = -1' "loop.stallMinutes"
     assert_invalid '.loop.stallMinutes = "45"' "loop.stallMinutes"
@@ -68,6 +68,30 @@ test_each_invalid_value_is_reported() {
     assert_invalid '.e2e = "false"' "e2e : booléen attendu (true ou false)"
     assert_invalid '.e2e = 0' "e2e : booléen attendu"
     assert_invalid '.e2e = null' "e2e : booléen attendu"
+}
+
+test_to_define_and_backlog_are_accepted() {
+    config_set '.statuses.toDefine = "To be defined" | .statuses.backlog = "Backlog"'
+    "$CONFIG_BIN" check > /dev/null 2>&1
+    assert_eq "0" "$?" "code de sortie"
+}
+
+test_to_define_without_backlog_is_refused() {
+    assert_invalid '.statuses.toDefine = "To be defined"' "statuses.toDefine et statuses.backlog : les deux ou aucun"
+}
+
+test_backlog_without_to_define_is_refused() {
+    assert_invalid '.statuses.backlog = "Backlog"' "statuses.toDefine et statuses.backlog : les deux ou aucun"
+}
+
+test_to_define_must_be_distinct() {
+    assert_invalid '.statuses.toDefine = "Ready" | .statuses.backlog = "Backlog"' "statuses : les colonnes doivent être distinctes"
+    assert_invalid '.statuses.toDefine = "Backlog" | .statuses.backlog = "Backlog"' "statuses : les colonnes doivent être distinctes"
+}
+
+test_to_define_with_a_double_quote_is_refused() {
+    assert_invalid '.statuses.toDefine = "To \"define\"" | .statuses.backlog = "Backlog"' "statuses.toDefine : chaîne non vide sans guillemet droit"
+    assert_invalid '.statuses.toDefine = "To be defined" | .statuses.backlog = ""' "statuses.backlog : chaîne non vide sans guillemet droit"
 }
 
 test_every_error_has_its_own_line() {

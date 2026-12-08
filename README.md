@@ -155,6 +155,8 @@ Lue depuis la racine du worktree courant si le fichier y est, sinon depuis la ra
 | `statuses.needsHuman` | oui | | colonne « besoin d'une intervention » |
 | `statuses.inReview` | oui | | colonne « PR prête, à tester puis fusionner » |
 | `statuses.done` | oui | | colonne « terminé », qui déclenche le ménage du worktree |
+| `statuses.toDefine` | non, avec `backlog` | | colonne « à définir », posée par l'humain : la boucle y prépare chaque ticket (`/deliver:prepare --auto`) et relance la préparation à chaque réponse |
+| `statuses.backlog` | non, avec `toDefine` | | colonne où la préparation pose un ticket sans question ouverte, à relire par un humain avant de le passer en `ready` |
 | `loop.stallMinutes` | non | `45` | minutes sans activité avant qu'une session soit déclarée bloquée |
 | `memory.tidyDays` | non | `7` | jours entre deux tris de la mémoire des livraisons lancés par la boucle, de 1 à 3650 |
 | `commands.verify` | oui | | vérification complète avant la PR |
@@ -249,9 +251,9 @@ Les exécutables de `bin/` sont sur le `PATH` de l'outil Bash tant que le plugin
 | `deliver-stop --all` | arrêt d'urgence de toute la machine : pose la pause de la machine, fait l'arrêt de chaque dépôt inscrit (un dépôt en échec n'arrête pas les suivants, code 1), retire les pauses de dépôt qu'il a posées une fois leur arrêt complet |
 | `deliver-stop --check` | code 1 et une ligne (depuis quand, comment reprendre) si la boucle est en pause, 0 sans rien dire sinon |
 | `deliver-stop --resume` | retire la pause, sauf s'il reste des issues notées par l'arrêt (code 1, issues nommées) |
-| `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`) sur l'issue, en l'ajoutant au board au besoin |
+| `deliver-status <N> <rôle ou colonne>` | pose la colonne d'un rôle (`ready`, `inProgress`, `needsHuman`, `inReview`, et `toDefine`, `backlog` s'ils sont configurés) sur l'issue, en l'ajoutant au board au besoin |
 | `deliver-status --get <N>` | donne la colonne de l'issue dans le board (rien si elle n'y est pas) |
-| `deliver-status --check` | vérifie que le board est lisible et que son champ de statut a les cinq colonnes |
+| `deliver-status --check` | vérifie que le board est lisible et que son champ de statut a les cinq colonnes, plus `toDefine` et `backlog` s'ils sont configurés |
 | `deliver-clean` | ménage des worktrees `deliver-*` terminés |
 | `deliver-progress <N> <fichier>` | écrit ou réécrit le commentaire de suivi de l'issue (`<!-- deliver:progress -->`) |
 | `deliver-memory path \| index \| show <nom>... \| write <nom> <fichier> \| remove <nom>... \| proposals [<fichier> \| --count] \| due \| tidied` | lit et écrit la mémoire des livraisons : dossier, index, détail des notes, écriture ou remplacement d'une note (refusée au-delà des plafonds), retrait, propositions du tri pour les conventions (lues, remplacées ou comptées), échéance du tri (code 0 : dû, 1 : rien à trier, 2 : erreur), tri marqué fait |
