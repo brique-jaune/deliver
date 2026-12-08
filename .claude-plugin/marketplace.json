@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "deliver",
-      "description": "D'une issue GitHub à une PR prête à fusionner : préparation de l'issue en ticket, livraison guidée, boucle qui livre les issues prêtes d'un projet GitHub en parallèle, mémoire partagée entre livraisons, configuration par dépôt.",
+      "description": "D'une issue GitHub à une PR prête à fusionner : préparation de l'issue en ticket, livraison guidée, boucle qui prépare les tickets à définir et livre les issues prêtes d'un projet GitHub en parallèle, mémoire partagée entre livraisons, configuration par dépôt.",
       "source": "./"
     }
   ]
