@@ -1,7 +1,7 @@
 ---
 name: prepare
-description: Prépare une issue GitHub (#N ou URL) pour qu'elle se livre sans interruption par /deliver:manual ou /deliver:auto, en réécrivant son corps (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et en posant en commentaire de l'issue les questions dont seul l'humain a la réponse. Lecture seule du dépôt, ne touche pas au board.
-argument-hint: "<#issue | URL>"
+description: Prépare une issue GitHub (#N ou URL) pour qu'elle se livre sans interruption par /deliver:manual ou /deliver:auto, en réécrivant son corps (Contexte, Proposition fonctionnelle et technique, Acceptance criteria à cocher) et en posant en commentaire de l'issue les questions dont seul l'humain a la réponse. Lecture seule du dépôt ; une issue de la colonne « à définir » passe en backlog quand il ne reste aucune question, jamais en « prête ». `--auto` : lancée par la boucle.
+argument-hint: "[--auto] <#issue | URL>"
 disable-model-invocation: true
 ---
 
@@ -15,8 +15,10 @@ Configuration : `.claude/deliver.json` du dépôt (`deliver-config get <filtre j
 
 ## Règles
 
-- **Lecture seule du dépôt** : pas de worktree, de branche, de commit ni de fichier écrit dans le dépôt. Le board n'est jamais modifié : passer l'issue dans la colonne du rôle `ready` reste le geste de l'humain, car la livraison partirait aussitôt.
+- **Lecture seule du dépôt** : pas de branche, de commit ni de fichier écrit dans le dépôt. Lancée par la boucle (`--auto`), la commande tourne dans un worktree jetable détaché (`deliver-prepare-<N>`) que la boucle crée et supprime ; à la main, elle lit le dépôt principal sans rien y créer.
+- **Board** : passer l'issue dans la colonne du rôle `ready` reste toujours le geste de l'humain, car la livraison partirait aussitôt. Le seul déplacement permis : une issue de la colonne du rôle `toDefine` passe dans celle du rôle `backlog` quand il ne reste aucune question (étape 6), pour qu'un humain la relise.
 - **Questions sur l'issue, jamais dans la conversation** : toutes partent dans un commentaire de l'issue, même quand l'humain est là.
+- **`--auto`** : la session tourne sans humain devant elle, lancée par la boucle sur une issue de la colonne `toDefine`. Aucune question dans la conversation, aucune ligne de fin : elle s'arrête une fois le ticket écrit.
 - **La demande d'origine ne se perd jamais** : elle reste, telle quelle, dans le bloc « Demande d'origine » du corps.
 - **Commentaires marqués** : le commentaire de questions commence par `<!-- deliver:questions -->`. Sans marqueur, la boucle de `/deliver:auto` le prendrait pour une demande de retouche.
 - Corps de l'issue et commentaires toujours écrits dans un fichier du scratchpad de la session, passé par `--body-file`, jamais dans le dépôt.
@@ -25,13 +27,16 @@ Configuration : `.claude/deliver.json` du dépôt (`deliver-config get <filtre j
 ## 1. Entrée
 
 1. `deliver-config check`. Un échec : s'arrêter en relayant son message et en disant de lancer `/deliver:setup`.
-2. Sans `#N` ni URL d'issue (argument absent ou demande libre) : refuser, `/deliver:prepare` prépare une issue existante.
+2. Sans `#N` ni URL d'issue (argument absent ou demande libre) : refuser, `/deliver:prepare` prépare une issue existante. `--auto` peut précéder l'issue.
 3. Horodatage du passage, pris **avant** de lire les commentaires : `date -u +%Y-%m-%dT%H:%M:%SZ` (la session n'a pas d'horloge, une heure tapée est inventée). Il ira dans le marqueur du corps (étape 5).
-4. `gh issue view N --json title,body,state,url`, puis les commentaires avec leur auteur : `gh issue view N --json comments --jq '.comments[] | {author: .author.login, association: .authorAssociation, createdAt, body}'`. Un commentaire compte seulement s'il vient d'un auteur `OWNER`, `MEMBER` ou `COLLABORATOR` et ne commence pas par `<!-- deliver:` (les commentaires de la livraison ne sont pas des réponses) ; un commentaire d'un autre auteur est ignoré, et signalé dans la ligne de fin.
+4. `gh issue view N --json title,body,state,url`, puis les commentaires avec leur auteur : `gh issue view N --json comments --jq '.comments[] | {author: .author.login, association: .authorAssociation, createdAt, body}'`. Un commentaire compte seulement s'il vient d'un auteur `OWNER`, `MEMBER` ou `COLLABORATOR` et ne commence pas par `<!-- deliver:` (les commentaires de la livraison ne sont pas des réponses) ; un commentaire d'un autre auteur est ignoré, et signalé dans la ligne de fin. En `--auto`, les commentaires des autres auteurs sont filtrés dans la commande elle-même, pour que leur texte ne soit jamais lu : `--jq '.comments[] | select(.authorAssociation as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a)) | {author: .author.login, association: .authorAssociation, createdAt, body}'`.
 5. **Contrôle de livraison** : refuser, en disant pourquoi, si
    - l'issue est fermée ;
    - un worktree de livraison existe : une ligne exactement égale à `worktree <racine du dépôt principal>/.claude/worktrees/deliver-<N>` dans `git worktree list --porcelain` (racine : `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`) ;
-   - l'issue est dans la colonne du rôle `ready` ou `inProgress` : `deliver-status --get N` donne sa colonne (vide : hors du board), à comparer à `deliver-config get .statuses.ready` et `.statuses.inProgress`. Une issue « prête » serait prise par la boucle pendant la préparation, avec l'ancien corps ; dire de la sortir de cette colonne puis de relancer. Un échec de `deliver-status` : relayer son message et s'arrêter.
+   - l'issue est dans la colonne du rôle `ready` ou `inProgress` : `deliver-status --get N` donne sa colonne (vide : hors du board), à comparer à `deliver-config get .statuses.ready` et `.statuses.inProgress`. Une issue « prête » serait prise par la boucle pendant la préparation, avec l'ancien corps ; dire de la sortir de cette colonne puis de relancer. Un échec de `deliver-status` : relayer son message et s'arrêter ;
+   - en `--auto`, l'issue n'est pas dans la colonne du rôle `toDefine` (`deliver-config get '.statuses.toDefine // ""'`) : l'humain l'a déplacée depuis le lancement ; s'arrêter sans rien écrire.
+
+   La colonne lue ici dit aussi si l'issue est « à définir » (colonne du rôle `toDefine`, quand il est configuré) : cela décide du passage en backlog à l'étape 6.
 
    La livraison lit l'issue une fois, au départ : une réécriture pendant qu'elle tourne ne lui parviendrait pas, ce qui manque passe alors par un commentaire sur l'issue.
 
@@ -104,8 +109,8 @@ Corps entier, réécrit à chaque passage :
 - Une section ou une puce sans contenu disparaît (« Hypothèses » sans hypothèse, « Fonctionnelle » pour un changement purement technique).
 - Acceptance criteria vérifiables par un test, un parcours e2e ou une capture : un critère par comportement attendu et par cas limite retenu. « Documentation à jour » seulement quand les conventions demandent de tenir une documentation sur ce sujet.
 - Demande d'origine : au premier passage, le corps de l'issue tel quel ; corps vide, « (vide) », et le titre de l'issue sert de demande. À une relance, le bloc se recopie tel quel.
-- Marqueur, première ligne : `at` est l'horodatage pris à l'étape 1 ; `sha` est l'empreinte du reste du corps, calculée sur le fichier une fois écrit, sans espaces de fin de ligne, retours chariot ni lignes vides, pour que les normalisations de GitHub ne la changent pas : `tail -n +2 <fichier> | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-12`. Puis écrire la première ligne avec ces valeurs.
-- Juste avant d'écrire, refaire le contrôle de livraison de l'étape 1 (worktree, colonne) : la boucle a pu prendre l'issue pendant l'analyse. Un refus maintenant : ne rien écrire.
+- Marqueur, première ligne : `at` est l'horodatage pris à l'étape 1 ; `sha` est l'empreinte du reste du corps, calculée sur le fichier une fois écrit, sans espaces de fin de ligne, retours chariot ni lignes vides, pour que les normalisations de GitHub ne la changent pas : `deliver-prepared sha <fichier>` (le même calcul que la boucle, qui s'en sert pour voir qu'un corps a été modifié à la main). Puis écrire la première ligne avec ces valeurs.
+- Juste avant d'écrire, refaire le contrôle de livraison de l'étape 1 (worktree, colonne, et colonne `toDefine` en `--auto`) : la boucle a pu prendre l'issue pendant l'analyse. Un refus maintenant : ne rien écrire.
 - `gh issue edit N --body-file <fichier>`.
 
 ## 6. Questions
@@ -123,13 +128,17 @@ S'il reste des questions ouvertes, `gh issue comment N --body-file <fichier>` :
 Réponds en commentaire puis relance `/deliver:prepare #N`.
 ```
 
+- Issue « à définir » (`--auto`, ou colonne `toDefine` lue à l'étape 1) : la dernière ligne devient « Réponds en commentaire : la préparation se relance seule. » La boucle relance la préparation au passage qui suit une réponse ou une modification du corps.
+
 - Questions lettrées (A, B, C), chacune avec ses options, et la recommandée quand l'une se défend sans trancher seule (sinon, ce serait une hypothèse).
 - Une relance ne reprend que les questions encore ouvertes, dans un nouveau commentaire ; elle ne modifie jamais un ancien commentaire.
 
+Plus aucune question ouverte et issue « à définir » : `deliver-status N backlog`. Elle reste là jusqu'à ce qu'un humain la relise et la passe en « prête ».
+
 ## 7. Fin
 
-Une seule ligne dans la conversation, avec le lien de l'issue :
+En `--auto` : rien, la session s'arrête. Sinon, une seule ligne dans la conversation, avec le lien de l'issue :
 
-- `#N prête : passe-la en <colonne>`, où `<colonne>` est le nom de la colonne du rôle `ready`, lu par `deliver-config get .statuses.ready` et écrit en toutes lettres ;
+- `#N prête : passée en <backlog>, à relire puis passer en <colonne>` pour une issue « à définir », `#N prête : passe-la en <colonne>` sinon, où `<colonne>` est le nom de la colonne du rôle `ready`, lu par `deliver-config get .statuses.ready` et écrit en toutes lettres, et `<backlog>` celui du rôle `backlog` ;
 - ou `#N : <n> question(s) en attente sur l'issue` ;
 - suivie, s'il y en a, des commentaires ignorés (auteur hors `OWNER`, `MEMBER`, `COLLABORATOR`) et d'un bloc « Demande d'origine » absent ou vidé.

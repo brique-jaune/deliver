@@ -40,6 +40,8 @@ Une session Claude en arrière-plan par issue, lancée dans le dépôt principal
 
 Avec la clé `session` des réglages locaux, chaque lancement et chaque reprise reçoit aussi `--settings <fichier>`, le fichier de réglages des sessions de livraison (voir « Modèle de menace »).
 
+Une issue de la colonne `toDefine` (rôle facultatif) est préparée par une session à part : `claude --bg -n "deliver-prepare <repo>#<N>" --permission-mode auto --remote-control "deliver-prepare <repo>#<N>" --disallowedTools Edit Write NotebookEdit "/deliver:prepare --auto #<N>"`, avec les mêmes réglages de session, lancée dans un worktree jetable détaché, `<dépôt principal>/.claude/worktrees/deliver-prepare-<N>`, créé par le passage sur la branche par défaut du dépôt distant (`refs/remotes/origin/HEAD` après un `git fetch`, sinon `origin/main`, sinon `HEAD`), sans `worktreeSetup`. Un worktree resté d'un plantage est supprimé puis recréé. La session lit des issues écrites par d'autres et tourne sans surveillance : dans ce worktree, `hooks/guard.sh` s'applique comme aux livraisons, et l'arbre de travail de l'humain est hors d'atteinte. Écarté : la lancer dans le dépôt principal, où une commande shell détournée écrirait dans l'arbre de l'humain. Le nom et le dossier de la session la rattachent à son issue (`prepare-<N>` pour `issue_of_session`), jamais comme sa livraison. Elle compte pour une place sous les plafonds.
+
 ## Lancement des passages
 
 Toute la logique d'un passage vit dans `deliver-tick`, un script shell lançable depuis n'importe quel dossier : le lancer ne demande aucun modèle. Deux lanceurs :
@@ -66,8 +68,10 @@ L'état d'une livraison est la valeur du champ de statut (`board.statusField`) d
 | `needsHuman` | `/deliver:manual --auto` devant un blocage réel, ou la boucle sur une session bloquée | besoin d'une intervention : questions en commentaire, attente d'une réponse |
 | `inReview` | `/deliver:manual`, PR prête | à tester puis fusionner : la session s'arrête, le worktree reste en place, la boucle signale son adresse de test (`reviewUrl`) à chaque passage et relance une retouche sur un conflit ou un commentaire |
 | `done` | GitHub à la fusion de la PR ou à la fermeture de l'issue, ou l'humain | terminé : le passage suivant supprime le worktree |
+| `toDefine` (facultatif, avec `backlog`) | l'humain | à définir : la boucle prépare le ticket et relance la préparation à chaque réponse |
+| `backlog` (facultatif, avec `toDefine`) | `/deliver:prepare`, quand il ne reste aucune question | préparé : à relire par un humain, qui le passe en `ready` |
 
-`/deliver:auto` vérifie au démarrage que le board est lisible et que les cinq colonnes existent (`deliver-status --check`). Une colonne se pose par `deliver-status <N> <rôle>`, qui ajoute l'issue au board si elle n'y est pas.
+`/deliver:auto` vérifie au démarrage que le board est lisible et que les cinq colonnes existent, plus `toDefine` et `backlog` s'ils sont configurés (`deliver-status --check`). Les deux rôles facultatifs vont ensemble : `toDefine` sans `backlog` n'aurait pas où poser un ticket prêt, `backlog` seul ne sert pas à la boucle. Un dépôt sans eux fonctionne comme avant. Une colonne se pose par `deliver-status <N> <rôle>`, qui ajoute l'issue au board si elle n'y est pas.
 
 ## Tri à chaque passage
 
@@ -90,7 +94,12 @@ Chaque ligne du compte rendu est préfixée de son dépôt (`acme/widgets#12 lan
 - `inProgress` avec session : rien, sauf si elle est bloquée (voir plus bas).
 - `ready` : à lancer, nouvelle livraison si le worktree n'existe pas, reprise sinon, dans la limite du plafond, plus petit numéro d'issue d'abord ; l'issue passe en `inProgress`.
 - Une session en pause reste ouverte (`claude agents` la liste, en `blocked` ou `done`) : quand son issue revient en `ready`, si elle tourne en arrière-plan et n'est pas `busy`, la boucle l'arrête et reprend la même conversation (`claude --bg --resume <sessionId>` dans le worktree) au lieu d'en ouvrir une nouvelle ; elle occupe déjà sa place sous le plafond. Une session interactive ou `busy` n'est jamais arrêtée pour une reprise.
-- Toute autre colonne : ignorée. Une session en arrière-plan finie (`state: done`) dont l'issue n'est ni `inProgress` ni `ready` est arrêtée (`claude stop`), ce qui libère sa place.
+- `toDefine` (balayée seulement si le rôle est configuré ; `backlog` ne l'est jamais) :
+  - worktree `deliver-<N>` présent : la livraison a commencé, aucune préparation (le compte rendu le dit) ;
+  - une session de préparation tourne : rien, sauf si elle est bloquée (`loop.stallMinutes`) : arrêtée, worktree supprimé, l'issue passe en `needsHuman` avec un commentaire `<!-- deliver:prepare-stalled -->` qui dit de la remettre dans `toDefine` pour relancer. Le marqueur n'est pas `<!-- deliver:stalled -->` : `/deliver:manual` le prendrait pour une reprise de livraison et ne lirait que les commentaires postés après lui ;
+  - sinon, une lecture de l'issue (`gh issue view N --json body,comments`) et le repère de lancement (`~/.local/state/deliver/prepare/<owner>__<repo>__<N>` : l'heure UTC du dernier lancement, ou `due`) décident, en shell : un lancement dont le corps n'a pas de marqueur `<!-- deliver:prepared … -->` au moins aussi récent est sans résultat, l'issue passe en `needsHuman` avec un commentaire `<!-- deliver:prepare-failed -->` (sans ce garde-fou, une préparation qui échoue serait relancée à chaque passage) ; une préparation est lancée si le corps n'a pas de marqueur, si son empreinte (`deliver-prepared sha`, le calcul du skill) diffère de `sha` (corps modifié à la main, quel qu'en soit l'auteur), si un commentaire `OWNER`, `MEMBER` ou `COLLABORATOR` sans marqueur, ou un commentaire `<!-- deliver:prepare-stalled -->` ou `<!-- deliver:prepare-failed -->` (l'humain a remis l'issue après un échec), est postérieur à `at`, ou si le repère vaut `due` ; sinon le compte rendu dit les questions en attente (ligne « Préparation » du corps) ou que le ticket est préparé sans rien de nouveau ;
+  - les préparations passent dans la file après les lancements et les retouches du dépôt ; le repère est effacé dès que la préparation a écrit, et pour toute issue vue hors de `toDefine` (avec son worktree s'il n'a plus de session).
+- Toute autre colonne : ignorée. Une session en arrière-plan finie (`state: done`) dont l'issue n'est ni `inProgress` ni `ready` est arrêtée (`claude stop`), ce qui libère sa place ; une session de préparation finie l'est toujours, et son worktree supprimé.
 
 Lecture du board : `gh api graphql --paginate` sur `repositoryOwner(login:)` (organisation ou utilisateur, par le fragment `ProjectV2Owner`), `projectV2(number:)`, `items(query:)` par pages de 100, avec pour chaque élément le numéro et le dépôt de l'issue et la valeur du champ de statut par `fieldValueByName(name: board.statusField)`. Pas de `gh project item-list` : il nomme les champs d'après leur nom en camelCase (`status` pour `Status`), ce qui casse sur un champ personnalisé ou non ASCII. Les filtres restent côté serveur : `is:issue is:open repo:<dépôt>` pour le tri, `is:issue repo:<dépôt> "<champ>":"<colonne done>"` pour le ménage, champ et colonne entre guillemets (la configuration refuse un `"` dans ces noms) ; la colonne est revérifiée ensuite dans la réponse. Une erreur de `gh`, une page sans liste d'éléments ou un propriétaire introuvable font échouer la lecture, et le passage s'arrête sans rien changer.
 
@@ -147,6 +156,8 @@ Une session dont l'arrêt échoue au premier balayage est réessayée au second 
 
 À la reprise, `/deliver:manual` traite `<!-- deliver:stopped -->` comme une reprise, mais pas comme un repère : il relit les commentaires depuis le dernier `pause`, `stalled` ou `done`, pour ne pas perdre les réponses données avant l'arrêt.
 
+Une session de préparation (`deliver-prepare-<N>`) est arrêtée comme une livraison, mais son issue garde sa colonne, sans commentaire : son repère de lancement est réécrit avec `due`, pour que le premier passage après la reprise relance une préparation au lieu de la déclarer sans résultat. Son worktree reste en place ; le passage le recrée au lancement.
+
 ### Arrêt global
 
 `deliver-stop --all` (derrière `/deliver:auto stop --all`) coupe toute la machine en une commande, sans tenir le verrou de la machine :
@@ -177,6 +188,8 @@ voit `teardown` lancé dans le worktree (chemin en `$1`), puis le worktree et sa
 
 `teardown` et `reviewUrl`, lancées par la boucle, lisent la configuration du dépôt principal (`DELIVER_CONFIG` posé sur son `.claude/deliver.json` s'il existe, sauf si `DELIVER_CONFIG` est déjà imposé) : le fichier versionné de la branche d'un worktree peut être plus ancien.
 
+Les worktrees `deliver-prepare-<N>` ne sont pas l'affaire de `deliver-clean` : le passage les crée et les supprime (session finie ou bloquée, issue sortie de `toDefine`).
+
 ## Verrou
 
 Deux niveaux. Le verrou de la machine, `flock` non bloquant sur `~/.local/state/deliver/worker.lock` : un seul passage du worker à la fois sur la machine, un second sort aussitôt (« passage déjà en cours »), quel que soit son lanceur (timer système, `/loop` ou `/deliver:auto tick` à la main). Le processus qui le prend se relance lui-même en gardant le descripteur, que ses enfants n'héritent pas (`flock(1)` le transmettrait à la commande qu'il lance). Le verrou d'un dépôt, inchangé : `deliver-tick` et `deliver-clean` prennent un verrou `flock` non bloquant sur `<git-common-dir>/auto-deliver.lock` du dépôt cible ; le worker le prend pour trier le dépôt, puis le reprend pour chaque lancement, et un dépôt dont le verrou est tenu ailleurs (un `deliver-stop`, un ménage) garde ses issues pour le passage suivant. `deliver-stop` l'attend, au plus 60 s, après un premier arrêt des sessions. Le descripteur du verrou n'est transmis à aucun processus enfant, et les sessions lancées ne reçoivent pas la variable qui signale le verrou tenu. Le passage à blanc de `/deliver:status` (`deliver-tick --overview`) prend les mêmes verrous, le temps de sa lecture : il attend le verrou de la machine au plus 30 s (`AUTO_DELIVER_OVERVIEW_WAIT`) au lieu de sortir, et un passage de la boucle qui tombe pendant qu'il lit sort comme devant tout passage en cours, le suivant reprenant au rythme de la boucle.
@@ -204,9 +217,9 @@ Pour qu'une issue posée en « prête » se livre sans pause ni question en cour
 
 Une inconnue dont une réponse se défend devient une hypothèse écrite dans le ticket ; une inconnue sans réponse défendable part dans un commentaire `<!-- deliver:questions -->` aux questions lettrées. On relance la commande après les réponses : une empreinte différente signale une modification humaine du corps, qui compte comme une réponse ; les réponses sont les commentaires `OWNER`, `MEMBER` ou `COLLABORATOR`, sans marqueur `<!-- deliver:… -->`, postés après l'heure du marqueur. Même empreinte et aucune réponse : rien n'est réécrit ni reposté. Elle refuse une issue fermée, dont la livraison a commencé (worktree `deliver-<N>`) ou dans la colonne `ready` ou `inProgress` (`deliver-status --get`), que la boucle prendrait pendant la préparation avec l'ancien corps, et refait ce contrôle juste avant d'écrire.
 
-Lecture seule du dépôt, sans worktree ni branche ; le board n'est pas touché, car passer l'issue en `ready` lancerait la livraison. `/deliver:manual` part du ticket préparé au cadrage, essaie chaque acceptance criterion au test E2E et les reprend dans le « Test plan » de la PR, sans cocher le corps de l'issue.
+Lecture seule du dépôt, sans branche ; passer l'issue en `ready` reste le geste de l'humain, car la livraison partirait aussitôt. Le seul déplacement : une issue de la colonne `toDefine` passe en `backlog` quand il ne reste aucune question. Avec `--auto`, la commande est lancée par la boucle (voir « Orchestration » et « Tri à chaque passage ») : elle exige la colonne `toDefine` à l'entrée et juste avant d'écrire, ne lit jamais le texte des commentaires des auteurs hors `OWNER`, `MEMBER`, `COLLABORATOR` (filtrés dans la commande `gh` elle-même), termine son commentaire de questions par « la préparation se relance seule », et n'écrit aucune ligne de fin. `/deliver:manual` part du ticket préparé au cadrage, essaie chaque acceptance criterion au test E2E et les reprend dans le « Test plan » de la PR, sans cocher le corps de l'issue.
 
-Écartée : une colonne « à préparer » traitée par `deliver-tick`, plus automatique, mais qui touchait la configuration, `/deliver:setup`, la boucle et leurs tests.
+La colonne `toDefine`, d'abord écartée pour son coût (configuration, `/deliver:setup`, boucle et tests), a été retenue ensuite pour que l'humain n'ait plus qu'à répondre et relire (conception : `docs/superpowers/specs/2026-12-08-to-define-column-design.md`).
 
 ## `/deliver:status`
 
@@ -248,6 +261,7 @@ Ce qui reste hors de ces verrous, à la charge de l'humain :
 - **CI** : une branche poussée par le compte machine déclenche les workflows du dépôt sur du code écrit par la session, avec les secrets que ces workflows reçoivent. Les secrets qui donnent plus que le compte machine vont dans des environnements protégés, réservés à la branche par défaut.
 - **Jeton du compte machine** : lisible par la session (environnement, fichier de réglages). Sa portée est celle du compte : un dépôt, le board, le rôle `Write`. Une session détournée peut commenter, ouvrir des PR, pousser des branches et déplacer des cartes : c'est le travail de la livraison, et rien ne fusionne sans l'humain.
 - **Sessions lancées à la main** : `/deliver:manual` sans `--auto` tourne dans la session de l'humain, avec ses droits, sous ses yeux.
+- **Préparations** : `/deliver:prepare --auto` lit des issues écrites par d'autres. Elle tourne dans un worktree jetable sous `guard.sh`, sans les outils d'écriture de fichiers, et ne lit pas les commentaires des tiers ; le corps de l'issue, souvent écrit par un tiers, reste lu. Une modification du corps relance une préparation quel qu'en soit l'auteur (savoir qui l'a faite coûterait une requête par issue et par passage) : un tiers qui modifie son issue en boucle relance une préparation à chaque passage. Risque accepté.
 
 ## Tests
 

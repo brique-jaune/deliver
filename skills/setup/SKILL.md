@@ -36,6 +36,13 @@ Les cinq rôles, chacun associé à une option du champ de statut, toutes distin
 - `inReview` : posé quand la PR est prête ;
 - `done` : posé par GitHub à la fusion de la PR ou à la fermeture de l'issue, déclenche le ménage du worktree.
 
+Deux rôles facultatifs, à prendre ensemble ou pas du tout (`deliver-config check` refuse l'un sans l'autre) :
+
+- `toDefine` : posé par un humain sur un ticket brut ; la boucle le prépare (`/deliver:prepare --auto`), pose les questions en commentaire et relance la préparation à chaque réponse ;
+- `backlog` : posé par la préparation quand il ne reste aucune question ; un humain relit le ticket et le passe en `ready`.
+
+Les proposer après les cinq autres, en expliquant ce flux en une phrase ; sans réponse ou sur refus, ne pas les écrire.
+
 Ni le champ ni une colonne retenus ne peuvent contenir de guillemet droit (`"`) : `deliver-config check` les refuse ; une option existante qui en contient se renomme dans le board, ou une autre se crée.
 
 Pour chaque rôle, proposer l'option existante dont le nom correspond le mieux (rejoué : la valeur actuelle de `statuses`), les autres options, ou une nouvelle option à créer. Les options à créer se créent en une fois, après accord : `deliver-board add-options <owner> <numéro> <champ> <nom>…`. Expliquer avant l'accord que les options existantes sont conservées avec leur identifiant, et que les cartes du board gardent leur statut.
@@ -67,7 +74,7 @@ Puis les autres clés :
 
 ## 5. Écrire `.claude/deliver.json`
 
-Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`), `loop` (`stallMinutes`, seulement s'il diffère du défaut), `memory` (`tidyDays`, seulement s'il diffère du défaut), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `e2e` (seulement à `false`), `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
+Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`, puis `toDefine` et `backlog` s'ils sont retenus), `loop` (`stallMinutes`, seulement s'il diffère du défaut), `memory` (`tidyDays`, seulement s'il diffère du défaut), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `e2e` (seulement à `false`), `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
 
 ## 6. La machine et les réglages locaux
 
