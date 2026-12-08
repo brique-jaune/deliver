@@ -302,4 +302,23 @@ test_standalone_clean_waits_for_no_tick() {
     assert_kept "$worktree"
 }
 
+test_preparation_worktree_is_left_to_the_loop() {
+    local worktree output
+    worktree="$SANDBOX/main/.claude/worktrees/deliver-prepare-68"
+    git -C "$SANDBOX/main" worktree add -q --detach "$worktree" main
+    output=$("$CLEAN")
+    assert_kept "$worktree"
+    assert_not_contains "$(stub_log)" "gh pr list" "aucune PR cherchée"
+    assert_eq "" "$output" "rien à dire"
+}
+
+test_topic_worktree_named_prepare_is_cleaned_as_before() {
+    local worktree output
+    worktree=$(add_worktree deliver-prepare-release)
+    stub_output gh.pr-list MERGED
+    output=$("$CLEAN")
+    assert_contains "$output" "supprimé deliver-prepare-release (PR fusionnée)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-prepare-release
+}
+
 run_tests

@@ -36,6 +36,13 @@ Les cinq rôles, chacun associé à une option du champ de statut, toutes distin
 - `inReview` : posé quand la PR est prête ;
 - `done` : posé par GitHub à la fusion de la PR ou à la fermeture de l'issue, déclenche le ménage du worktree.
 
+Deux rôles facultatifs, à prendre ensemble ou pas du tout (`deliver-config check` refuse l'un sans l'autre) :
+
+- `toDefine` : posé par un humain sur un ticket brut ; la boucle le prépare (`/deliver:prepare --auto`), pose les questions en commentaire et relance la préparation à chaque réponse ;
+- `backlog` : posé par la préparation quand il ne reste aucune question ; un humain relit le ticket et le passe en `ready`.
+
+Les proposer après les cinq autres, en expliquant ce flux en une phrase ; sans réponse ou sur refus, ne pas les écrire.
+
 Ni le champ ni une colonne retenus ne peuvent contenir de guillemet droit (`"`) : `deliver-config check` les refuse ; une option existante qui en contient se renomme dans le board, ou une autre se crée.
 
 Pour chaque rôle, proposer l'option existante dont le nom correspond le mieux (rejoué : la valeur actuelle de `statuses`), les autres options, ou une nouvelle option à créer. Les options à créer se créent en une fois, après accord : `deliver-board add-options <owner> <numéro> <champ> <nom>…`. Expliquer avant l'accord que les options existantes sont conservées avec leur identifiant, et que les cartes du board gardent leur statut.
@@ -67,7 +74,7 @@ Puis les autres clés :
 
 ## 5. Écrire `.claude/deliver.json`
 
-Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`), `loop` (`stallMinutes`, seulement s'il diffère du défaut), `memory` (`tidyDays`, seulement s'il diffère du défaut), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `e2e` (seulement à `false`), `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
+Composer le fichier en JSON indenté de deux espaces, clés dans cet ordre : `board` (`owner`, `number`, `statusField`), `statuses` (`ready`, `inProgress`, `needsHuman`, `inReview`, `done`, puis `toDefine` et `backlog` s'ils sont retenus), `loop` (`stallMinutes`, seulement s'il diffère du défaut), `memory` (`tidyDays`, seulement s'il diffère du défaut), `commands` (`worktreeSetup`, `resume`, `stop`, `verify`, `e2e`, `testUrls`, `reviewUrl`, `teardown`, seulement celles qui ont une valeur), `conventions`, `taskWorktreeLinks`, `branchPrefixes`, `e2e` (seulement à `false`), `language`. Montrer le diff avec le fichier actuel (ou le fichier entier s'il n'existe pas) ; aucun changement : le dire et passer à la suite. Écrire après accord, puis `deliver-config check` et `deliver-status --check`, sorties relayées. Un échec : corriger avec l'utilisateur et recommencer cette étape.
 
 ## 6. La machine et les réglages locaux
 
@@ -145,8 +152,8 @@ Les trois premiers points se font par l'utilisateur sur GitHub : la session de s
 
 Proposer d'ajouter à `permissions.allow` :
 
-- `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-tick *)`, `Bash(deliver-stop)`, `Bash(deliver-stop --check)` (jamais `Bash(deliver-stop *)` : lever la pause d'un dépôt, `--resume`, revient à l'humain, qui la lance lui-même, comme l'arrêt de toute la machine, `--all`), `Bash(deliver-pause status)` (jamais `Bash(deliver-pause *)` : mettre en pause ou reprendre la machine revient à l'humain ; ni `Bash(deliver-repos *)`, `deliver-repos remove` désinscrit un dépôt), `Bash(deliver-repos list)`, `Bash(deliver-repos add)`, `Bash(deliver-inbox list)`, `Bash(deliver-overview)`, `Bash(deliver-collect *)`, `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-captures *)`, `Bash(deliver-memory *)`, `Bash(deliver-board *)`, `Bash(deliver-session *)`, `Bash(deliver-timer check)`, `Bash(deliver-timer status)`, `Bash(deliver-timer wsl status)` (jamais `Bash(deliver-timer *)` : installer ou retirer le timer de la machine, ou la tâche Windows qui garde l'instance WSL allumée, passe par l'accord de l'humain dans `/deliver:auto`) ;
-- `Bash(gh issue view *)`, `Bash(gh issue comment *)`, `Bash(gh issue list *)`, `Bash(gh pr create *)`, `Bash(gh pr view *)`, `Bash(gh pr list *)` : seulement ce que les sessions lancent elles-mêmes ; jamais `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)`, trop larges (les appels au board passent par les exécutables `deliver-*`) ;
+- `Bash(deliver-config *)`, `Bash(deliver-run *)`, `Bash(deliver-prepared *)`, `Bash(deliver-tick *)`, `Bash(deliver-stop)`, `Bash(deliver-stop --check)` (jamais `Bash(deliver-stop *)` : lever la pause d'un dépôt, `--resume`, revient à l'humain, qui la lance lui-même, comme l'arrêt de toute la machine, `--all`), `Bash(deliver-pause status)` (jamais `Bash(deliver-pause *)` : mettre en pause ou reprendre la machine revient à l'humain ; ni `Bash(deliver-repos *)`, `deliver-repos remove` désinscrit un dépôt), `Bash(deliver-repos list)`, `Bash(deliver-repos add)`, `Bash(deliver-inbox list)`, `Bash(deliver-overview)`, `Bash(deliver-collect *)`, `Bash(deliver-status *)`, `Bash(deliver-clean *)`, `Bash(deliver-progress *)`, `Bash(deliver-captures *)`, `Bash(deliver-memory *)`, `Bash(deliver-board *)`, `Bash(deliver-session *)`, `Bash(deliver-timer check)`, `Bash(deliver-timer status)`, `Bash(deliver-timer wsl status)` (jamais `Bash(deliver-timer *)` : installer ou retirer le timer de la machine, ou la tâche Windows qui garde l'instance WSL allumée, passe par l'accord de l'humain dans `/deliver:auto`) ;
+- `Bash(gh issue view *)`, `Bash(gh issue comment *)`, `Bash(gh issue list *)`, `Bash(gh issue edit *)` (seulement avec les rôles `toDefine` et `backlog` : la préparation lancée par la boucle réécrit le corps des issues), `Bash(gh pr create *)`, `Bash(gh pr view *)`, `Bash(gh pr list *)` : seulement ce que les sessions lancent elles-mêmes ; jamais `Bash(gh project *)`, `Bash(gh issue *)` ni `Bash(gh api *)`, trop larges (les appels au board passent par les exécutables `deliver-*`) ;
 - `Bash(claude agents *)`, `Bash(claude --version)` ;
 - si l'utilisateur le veut, les exécutables qu'appellent les commandes du projet (`Bash(<outil> *)`).
 

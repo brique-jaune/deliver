@@ -56,6 +56,8 @@ teardown() {
 while read -r worktree; do
     [ -n "$worktree" ] || continue
     name=$(basename "$worktree")
+    # The preparation worktrees belong to the loop, which removes them.
+    prepared_issue "${name#deliver-}" > /dev/null && continue
     issue=$(worktree_issue "$worktree")
     current=$(session_for "$sessions" "$worktree") || exit 1
     if [ -n "$current" ]; then

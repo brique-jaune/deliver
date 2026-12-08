@@ -389,7 +389,7 @@ inbox_done() {
 # Board sweep.
 
 # The columns of the roles a worker acts on.
-ACTIVE_ROLES='[.statuses.ready, .statuses.inProgress, .statuses.needsHuman, .statuses.inReview]'
+ACTIVE_ROLES='[.statuses.ready, .statuses.inProgress, .statuses.needsHuman, .statuses.inReview, .statuses.toDefine | strings]'
 
 # Reads again the name of a registered repository ($1: its path, $2: the name
 # registered) on GitHub; when it changed (renamed, moved to another owner),

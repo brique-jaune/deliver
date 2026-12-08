@@ -58,12 +58,16 @@ def loop_error($key; $value):
 
 DELIVER_VALIDATION="$DELIVER_RULES"'
 def roles: ["ready", "inProgress", "needsHuman", "inReview", "done"];
+def optional_roles: ["toDefine", "backlog"];
+def present($role): (.statuses | type) == "object" and (.statuses | has($role));
 check(.board.owner; filled; "board.owner : chaîne non vide attendue"),
 check(.board.number; positive; "board.number : entier positif attendu"),
 check(.board.statusField; name; "board.statusField : chaîne non vide sans guillemet droit (\") attendue"),
 (roles[] as $role | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
-((at([roles[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
-    | if ($names | unique | length) < ($names | length) then "statuses : les cinq colonnes doivent être distinctes" else empty end),
+(optional_roles[] as $role | select(present($role)) | check(.statuses[$role]; name; "statuses.\($role) : chaîne non vide sans guillemet droit (\") attendue")),
+(if present("toDefine") != present("backlog") then "statuses.toDefine et statuses.backlog : les deux ou aucun" else empty end),
+((at([(roles + optional_roles)[] as $role | .statuses[$role]]) // [] | map(select(filled))) as $names
+    | if ($names | unique | length) < ($names | length) then "statuses : les colonnes doivent être distinctes" else empty end),
 (.loop | if type == "object" then loop_error("stallMinutes"; .stallMinutes) else "loop : objet attendu" end),
 check(.memory; type == "object"; "memory : objet attendu"),
 check(.memory.tidyDays; positive and . <= 3650; "memory.tidyDays : entier de 1 à 3650 attendu"),
@@ -205,6 +209,8 @@ load_config() {
     STATUS_NEEDS_HUMAN=$(config_get .statuses.needsHuman)
     STATUS_IN_REVIEW=$(config_get .statuses.inReview)
     STATUS_DONE=$(config_get .statuses.done)
+    STATUS_TO_DEFINE=$(config_get '.statuses.toDefine // ""')
+    STATUS_BACKLOG=$(config_get '.statuses.backlog // ""')
 }
 
 lock_file() {
@@ -426,12 +432,46 @@ session_name() {
     echo "deliver ${1#*/}#$2"
 }
 
+# The session that prepares an issue ($2) of a repository ($1, with or without
+# owner): /deliver:prepare --auto, launched by the loop.
+prepare_session_name() {
+    echo "deliver-prepare ${1#*/}#$2"
+}
+
+# The issue a preparation works on, from what issue_of_session gives
+# ($1, `prepare-<N>`); fails for anything else, such as the topic worktree
+# `deliver-prepare-release` of a delivery without issue.
+prepared_issue() {
+    case "$1" in
+        prepare-*[!0-9]* | prepare-) return 1 ;;
+        prepare-*) echo "${1#prepare-}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# The throwaway worktree, detached, where an issue ($2) of a main repository
+# ($1) is prepared: under hooks/guard.sh like the deliveries, away from the
+# human's working tree.
+prepare_worktree() {
+    echo "$1/.claude/worktrees/deliver-prepare-$2"
+}
+
+# The launch mark of the preparation of an issue ($2) of a repository ($1): the
+# UTC time of the last launch, or "due" when a preparation is owed (stopped by
+# an emergency stop).
+prepare_mark() {
+    echo "$(deliver_state_dir)/prepare/$(inbox_key "$1" "$2")"
+}
+
 # The number in a session name, `deliver <repo>#N` for this repository ($2,
 # with or without owner) or the former `deliver #N`; nothing otherwise.
 issue_of_name() {
     local name="$1" repo="${2#*/}" number=""
     case "$name" in
         "deliver #"*) number=${name#deliver #} ;;
+        "deliver-prepare $repo#"*)
+            [ -z "$repo" ] || number="prepare-${name#"deliver-prepare $repo#"}"
+            ;;
         *)
             if [ -n "$repo" ]; then
                 case "$name" in
@@ -586,6 +626,68 @@ review_activity() {
     jq -e 'type == "object"' <<< "$issue" > /dev/null 2>&1 || return 1
     jq -n -r --argjson pr "$(jq -c '.[0]' <<< "$prs")" --argjson issue "$issue" \
         "{pr: \$pr, issue: \$issue} | $REVIEW_ACTIVITY_FILTER"
+}
+
+# The fingerprint of a prepared issue body (the file $1), first line (the
+# marker) left out, as /deliver:prepare writes it in its marker: carriage
+# returns, trailing spaces and blank lines do not count, so that GitHub's
+# normalisations do not change it.
+prepared_sha() {
+    [ -f "$1" ] || return 1
+    tail -n +2 "$1" | tr -d '\r' | sed 's/[[:space:]]*$//' | { grep -v '^$' || true; } | sha256sum | cut -c1-12
+}
+
+# Writes the marker of a prepared body (the file $1) on its first line, with
+# its fingerprint and the time of the preparation ($2, UTC, as date -u
+# +%Y-%m-%dT%H:%M:%SZ gives it), replacing a marker already there: the model
+# never assembles it, so that the loop's fingerprint always matches.
+stamp_prepared() {
+    local file="$1" at="$2" body sha
+    [ -f "$file" ] || return 1
+    [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+    body=$(mktemp) || return 1
+    if head -n 1 "$file" | grep -q '^<!-- deliver:prepared'; then
+        tail -n +2 "$file" > "$body"
+    else
+        cat "$file" > "$body"
+    fi
+    { echo "<!-- deliver:prepared -->"; cat "$body"; } > "$file"
+    rm -f "$body"
+    sha=$(prepared_sha "$file") || return 1
+    sed -i "1s/.*/<!-- deliver:prepared sha=$sha at=$at -->/" "$file"
+}
+
+# What the loop does with an issue of the toDefine column (see "Tri d'une
+# issue en toDefine" in docs/design.md). $2 is the launch mark: empty, the UTC
+# time of the last launch, or "due". Reads the issue once and prints failed (a
+# launch left no newer marker), new (to prepare), "waiting <n>" (questions
+# pending) or idle; fails when GitHub cannot be read.
+PREPARE_STATE_FILTER='
+def human: (.authorAssociation as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+    and ((.body // "") | test("^\\s*<!-- deliver:") | not);
+def failure: (.body // "") | test("^\\s*<!-- deliver:prepare-(stalled|failed) -->");
+((.body // "") | gsub("\r"; "") | split("\n")) as $lines
+| ($lines[0] // "") as $first
+| (if ($first | startswith("<!-- deliver:prepared")) then
+        {sha: ($first | capture("sha=(?<v>[0-9a-f]+)").v // null), at: ($first | capture("at=(?<v>[^ ]+)").v // null)}
+    else null end) as $marker
+| if $mark == "due" then "new"
+  elif $mark != "" and ($marker == null or ($marker.at // "") < $mark) then "failed"
+  elif $marker == null or $marker.sha == null or $marker.sha != $sha then "new"
+  elif [.comments[]? | select(.createdAt > ($marker.at // "") and (human or failure))] | length > 0 then "new"
+  else (($lines[1] // "") | capture("(?<n>[0-9]+) question").n // null) as $n
+    | if $n != null and ($n | tonumber) > 0 then "waiting \($n | tonumber)" else "idle" end
+  end'
+
+prepare_state() {
+    local number="$1" mark="${2:-}" issue file sha
+    issue=$(gh issue view "$number" --json body,comments 9>&-) || return 1
+    jq -e 'type == "object"' <<< "$issue" > /dev/null 2>&1 || return 1
+    file=$(mktemp) || return 1
+    jq -r '.body // ""' <<< "$issue" > "$file"
+    sha=$(prepared_sha "$file")
+    rm -f "$file"
+    jq -r --arg mark "$mark" --arg sha "$sha" "$PREPARE_STATE_FILTER" <<< "$issue"
 }
 
 # shellcheck source=lib/machine.sh

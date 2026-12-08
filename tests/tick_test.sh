@@ -2064,4 +2064,304 @@ test_overview_changes_nothing() {
     assert_not_contains "$(stub_log)" "teardown" "aucun ménage"
 }
 
+prepare_worktree_of() {
+    git -C "$SANDBOX/main" worktree add -q --detach "$SANDBOX/main/.claude/worktrees/deliver-prepare-$1" main
+    echo "$SANDBOX/main/.claude/worktrees/deliver-prepare-$1"
+}
+
+test_running_preparation_takes_a_place() {
+    local worktree output
+    worktree=$(prepare_worktree_of 70)
+    issues 68
+    sessions "$(named_session p1 "$worktree" "deliver-prepare widgets#70" background busy working)"
+    output=$(AUTO_DELIVER_MAX=1 "$TICK")
+    assert_contains "$output" "#68 en attente (plafond)" "place prise par la préparation"
+    assert_not_contains "$(stub_log)" "claude stop p1" "préparation laissée"
+}
+
+test_preparation_session_is_not_the_delivery() {
+    local output
+    issues 68
+    sessions "$(named_session p1 "$SANDBOX/main" "deliver-prepare widgets#68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 lancée" "livraison lancée malgré la préparation"
+}
+
+to_define_columns() {
+    config_set '.statuses.toDefine = "To be defined" | .statuses.backlog = "Backlog"'
+}
+
+prepare_mark_file() {
+    echo "$XDG_STATE_HOME/deliver/prepare/acme__widgets__68"
+}
+
+set_prepare_mark() {
+    mkdir -p "$(dirname "$(prepare_mark_file)")"
+    printf '%s\n' "$1" > "$(prepare_mark_file)"
+}
+
+# prepared_body <at> <status line>: a prepared body with its true fingerprint.
+prepared_body() {
+    local file="$SANDBOX/body.md" sha
+    printf '%s\n' "<!-- deliver:prepared sha=000000000000 at=$1 -->" "$2" "" "## Contexte" > "$file"
+    sha=$(tail -n +2 "$file" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-12)
+    sed -i "1s/sha=000000000000/sha=$sha/" "$file"
+    cat "$file"
+}
+
+# to_define_state <body> [comments]: issue #68 as prepare_state reads it, once
+# (a later gh issue view gives its address).
+to_define_state() {
+    jq -n -c --arg body "$1" --argjson comments "[${2:-}]" '{body: $body, comments: $comments}' > "$STUB_DIR/gh.issue-view-68.1.out"
+}
+
+PREPARE_WORKTREE_68() {
+    echo "$SANDBOX/main/.claude/worktrees/deliver-prepare-68"
+}
+
+QUESTIONS='**Préparation** : 2 question(s) en attente (voir le dernier commentaire) · taille S'
+READY_LINE='**Préparation** : prête à livrer · taille M'
+
+test_to_define_issue_is_prepared() {
+    local output worktree
+    worktree=$(PREPARE_WORKTREE_68)
+    to_define_columns
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    sessions
+    stub_output claude "backgrounded · 9a8b7c6d · deliver-prepare widgets#68"
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude --bg -n deliver-prepare widgets#68 --permission-mode auto --remote-control deliver-prepare widgets#68 --disallowedTools Edit Write NotebookEdit -- /deliver:prepare --auto #68 @$worktree" "lancement dans le worktree jetable"
+    assert_contains "$output" "acme/widgets#68 préparation lancée (session 9a8b7c6d)" "compte rendu"
+    assert_eq "" "$(git -C "$worktree" symbolic-ref -q HEAD)" "worktree détaché"
+    [[ "$(cat "$(prepare_mark_file)" 2>/dev/null)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] || fail "repère de lancement : $(cat "$(prepare_mark_file)" 2>/dev/null)"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "aucune colonne posée"
+}
+
+test_stale_preparation_worktree_is_recreated() {
+    local worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    touch "$worktree/témoin"
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    "$TICK" > /dev/null
+    [ ! -e "$worktree/témoin" ] || fail "ancien worktree gardé"
+    assert_contains "$(stub_log)" "/deliver:prepare --auto #68 @$worktree" "lancement"
+}
+
+test_waiting_preparation_is_not_relaunched() {
+    local output
+    to_define_columns
+    issues "68:To be defined"
+    to_define_state "$(prepared_body 2026-11-30T11:00:00Z "$QUESTIONS")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de relance"
+    assert_contains "$output" "acme/widgets#68 à définir : 2 question(s) en attente" "compte rendu"
+}
+
+test_idle_preparation_says_where_to_go() {
+    local output
+    to_define_columns
+    issues "68:To be defined"
+    to_define_state "$(prepared_body 2026-11-30T11:00:00Z "$READY_LINE")"
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de relance"
+    assert_contains "$output" "acme/widgets#68 à définir : préparée, rien de nouveau (à passer en « Backlog » ou à commenter)" "compte rendu"
+}
+
+test_answer_relaunches_the_preparation() {
+    to_define_columns
+    issues "68:To be defined"
+    to_define_state "$(prepared_body 2026-11-30T11:00:00Z "$QUESTIONS")" "$(comment MEMBER 12:00 "A : la 1")"
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "/deliver:prepare --auto #68" "relance sur réponse"
+}
+
+test_running_preparation_is_reported() {
+    local output worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    issues "68:To be defined"
+    sessions "$(named_session p1 "$worktree" "deliver-prepare widgets#68" background busy working)"
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 en préparation (session p1)" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de second lancement"
+    assert_not_contains "$(stub_log)" "gh issue view 68 --json body,comments" "aucune lecture"
+}
+
+test_stalled_preparation_goes_to_needs_human() {
+    local output worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:To be defined"
+    sessions "$(named_session p1 "$worktree" "deliver-prepare widgets#68" background idle waiting)"
+    transcript_aged p1 50
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "claude stop p1" "arrêt"
+    assert_contains "$(stub_log)" "$(status_call "Needs human")" "colonne"
+    assert_contains "$(stub_log)" "gh issue comment 68 --body <!-- deliver:prepare-stalled -->" "commentaire"
+    assert_contains "$output" "acme/widgets#68 préparation bloquée depuis 45 min : arrêtée, Needs human" "compte rendu"
+    [ ! -e "$(prepare_mark_file)" ] || fail "repère gardé"
+    [ ! -d "$worktree" ] || fail "worktree gardé"
+}
+
+test_finished_preparation_is_stopped_and_cleaned() {
+    local worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:Backlog"
+    sessions "$(named_session p1 "$worktree" "deliver-prepare widgets#68" background idle "done")"
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "claude stop p1" "arrêt"
+    [ ! -d "$worktree" ] || fail "worktree gardé"
+}
+
+test_preparation_without_result_goes_to_needs_human() {
+    local output
+    to_define_columns
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    output=$("$TICK")
+    assert_contains "$(stub_log)" "$(status_call "Needs human")" "colonne"
+    assert_contains "$(stub_log)" "gh issue comment 68 --body <!-- deliver:prepare-failed -->" "commentaire"
+    assert_contains "$output" "acme/widgets#68 préparation sans résultat : Needs human" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de relance"
+    [ ! -e "$(prepare_mark_file)" ] || fail "repère gardé"
+}
+
+test_preparation_with_result_drops_its_mark() {
+    to_define_columns
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:To be defined"
+    to_define_state "$(prepared_body 2026-11-30T12:05:00Z "$QUESTIONS")"
+    "$TICK" > /dev/null
+    [ ! -e "$(prepare_mark_file)" ] || fail "repère gardé"
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de relance"
+}
+
+test_due_mark_relaunches_the_preparation() {
+    to_define_columns
+    set_prepare_mark due
+    issues "68:To be defined"
+    to_define_state "$(prepared_body 2026-11-30T11:00:00Z "$QUESTIONS")"
+    "$TICK" > /dev/null
+    assert_contains "$(stub_log)" "/deliver:prepare --auto #68" "relance due"
+}
+
+test_preparation_waits_for_a_free_place() {
+    local output worktree
+    to_define_columns
+    worktree=$(add_worktree deliver-70)
+    issues "68:To be defined" "70:In progress"
+    sessions "$(session a1 "$worktree" background busy working)"
+    to_define_state "Il faudrait un bouton."
+    output=$(AUTO_DELIVER_MAX=1 "$TICK")
+    assert_contains "$output" "acme/widgets#68 préparation en attente (plafond)" "compte rendu"
+    assert_not_contains "$(stub_log)" "/deliver:prepare" "pas de lancement"
+    [ ! -d "$(PREPARE_WORKTREE_68)" ] || fail "worktree créé sans lancement"
+}
+
+test_delivery_goes_before_a_preparation() {
+    local output
+    to_define_columns
+    issues "68:To be defined" 70
+    to_define_state "Il faudrait un bouton."
+    output=$(AUTO_DELIVER_MAX=1 "$TICK")
+    assert_contains "$output" "acme/widgets#70 lancée" "livraison d'abord"
+    assert_contains "$output" "acme/widgets#68 préparation en attente (plafond)" "préparation ensuite"
+}
+
+test_to_define_issue_with_delivery_worktree_is_not_prepared() {
+    local output
+    to_define_columns
+    add_worktree deliver-68 > /dev/null
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 à définir, livraison déjà commencée : préparation non lancée" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de lancement"
+}
+
+test_unreadable_to_define_issue_is_reported() {
+    local output
+    to_define_columns
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:To be defined"
+    stub_exit gh.issue-view-68 1
+    output=$("$TICK")
+    assert_contains "$output" "acme/widgets#68 à définir : lecture de l'issue en échec" "compte rendu"
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de lancement"
+    assert_not_contains "$(stub_log)" "gh project item-edit" "aucune colonne"
+    [ -e "$(prepare_mark_file)" ] || fail "repère perdu"
+}
+
+test_dry_run_prepares_nothing() {
+    local output
+    to_define_columns
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    output=$("$TICK" --dry-run)
+    assert_not_contains "$(stub_log)" "claude --bg" "pas de lancement"
+    [ ! -d "$(PREPARE_WORKTREE_68)" ] || fail "worktree créé"
+    [ ! -e "$(prepare_mark_file)" ] || fail "repère écrit"
+}
+
+test_mark_is_dropped_once_the_issue_left_to_define() {
+    local worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:In review"
+    "$TICK" > /dev/null
+    [ ! -e "$(prepare_mark_file)" ] || fail "repère gardé"
+    [ ! -d "$worktree" ] || fail "worktree gardé"
+}
+
+test_repository_without_to_define_reads_no_issue() {
+    issues "68:To be defined"
+    "$TICK" > /dev/null
+    assert_not_contains "$(stub_log)" "gh issue view 68 --json body,comments" "aucune lecture"
+    assert_not_contains "$(stub_log)" "/deliver:prepare" "aucune préparation"
+}
+
+test_topic_worktree_named_prepare_is_not_a_preparation() {
+    local worktree output
+    worktree=$(add_worktree deliver-prepare-release)
+    touch "$worktree/travail-en-cours"
+    issues
+    sessions "$(session t1 "$worktree" background idle "done")"
+    output=$("$TICK" 2>&1)
+    [ -e "$worktree/travail-en-cours" ] || fail "worktree de sujet supprimé"
+    assert_not_contains "$output" "value too great" "numéro non numérique"
+}
+
+test_registered_but_missing_preparation_worktree_is_recreated() {
+    local worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    rm -rf "$worktree"
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    "$TICK" > /dev/null
+    [ -d "$worktree" ] || fail "worktree non recréé"
+    assert_contains "$(stub_log)" "/deliver:prepare --auto #68 @$worktree" "lancement"
+}
+
+test_failed_move_posts_no_comment_and_keeps_the_mark() {
+    local output
+    to_define_columns
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    stub_exit gh.project-item-edit 1
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "gh issue comment 68" "aucun commentaire sans déplacement"
+    [ -e "$(prepare_mark_file)" ] || fail "repère perdu"
+    assert_contains "$output" "passage en « Needs human » en échec" "compte rendu"
+}
+
 run_tests
