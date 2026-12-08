@@ -362,11 +362,16 @@ forget_unstopped() {
 }
 
 prepare_owed() {
-    local number="$1" line="$2" mark id
+    local number="$1" line="$2" state="$3" mark id
     id=${line#*: session }
     id=${id%% *}
-    mark=$(prepare_mark "$repo" "$number")
-    if mkdir -p "$(dirname "$mark")" && printf 'due\n' > "$mark"; then
+    if [ "$state" = "done" ]; then
+        echo "#$number : préparation finie, session $id arrêtée"
+        return
+    fi
+    mark=""
+    [ -z "$repo" ] || mark=$(prepare_mark "$repo" "$number")
+    if [ -n "$mark" ] && mkdir -p "$(dirname "$mark")" && printf 'due\n' > "$mark"; then
         echo "#$number : préparation arrêtée (session $id), relancée à la reprise"
     else
         echo "#$number : préparation arrêtée (session $id), à remettre dans sa colonne à la reprise"
@@ -376,14 +381,14 @@ prepare_owed() {
 # What follows a session of an issue gone ($3: 1 when it was working): the
 # issue is handed back on sure columns, noted otherwise.
 after_stop() {
-    local number="$1" line="$2" busy="$3"
+    local number="$1" line="$2" busy="$3" state="${4:-}" prepared
+    if prepared=$(prepared_issue "$number"); then
+        # A preparation keeps its column: the first pass after the pause is
+        # lifted relaunches it (mark "due"), unless it had already finished.
+        prepare_owed "$prepared" "$line" "$state"
+        return
+    fi
     case "$number" in
-        prepare-*)
-            # A preparation keeps its column: the first pass after the pause
-            # is lifted relaunches it (mark "due").
-            prepare_owed "${number#prepare-}" "$line"
-            return
-            ;;
         *[!0-9]*)
             echo "$line"
             return
@@ -466,7 +471,7 @@ sweep() {
         fi
         forget_unstopped "$id"
         seen="$seen$id "
-        after_stop "$number" "#$number : session $id arrêtée" "$busy"
+        after_stop "$number" "#$number : session $id arrêtée" "$busy" "$(jq -r '.state // ""' <<< "$current")"
     done <<< "$(jq -c '.[]' <<< "$sessions")"
 }
 

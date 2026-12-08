@@ -438,6 +438,17 @@ prepare_session_name() {
     echo "deliver-prepare ${1#*/}#$2"
 }
 
+# The issue a preparation works on, from what issue_of_session gives
+# ($1, `prepare-<N>`); fails for anything else, such as the topic worktree
+# `deliver-prepare-release` of a delivery without issue.
+prepared_issue() {
+    case "$1" in
+        prepare-*[!0-9]* | prepare-) return 1 ;;
+        prepare-*) echo "${1#prepare-}" ;;
+        *) return 1 ;;
+    esac
+}
+
 # The throwaway worktree, detached, where an issue ($2) of a main repository
 # ($1) is prepared: under hooks/guard.sh like the deliveries, away from the
 # human's working tree.
@@ -481,10 +492,6 @@ issue_of_session() {
     cwd=$(jq -r .cwd <<< "$1")
     name=$(jq -r .name <<< "$1")
     case "$cwd" in
-        "${prefix}prepare-"*)
-            number=${cwd#"${prefix}prepare-"}
-            number="prepare-${number%%/*}"
-            ;;
         "$prefix"*)
             number=${cwd#"$prefix"}
             number=${number%%/*}
@@ -627,7 +634,27 @@ review_activity() {
 # normalisations do not change it.
 prepared_sha() {
     [ -f "$1" ] || return 1
-    tail -n +2 "$1" | tr -d '\r' | sed 's/[[:space:]]*$//' | grep -v '^$' | sha256sum | cut -c1-12
+    tail -n +2 "$1" | tr -d '\r' | sed 's/[[:space:]]*$//' | { grep -v '^$' || true; } | sha256sum | cut -c1-12
+}
+
+# Writes the marker of a prepared body (the file $1) on its first line, with
+# its fingerprint and the time of the preparation ($2, UTC, as date -u
+# +%Y-%m-%dT%H:%M:%SZ gives it), replacing a marker already there: the model
+# never assembles it, so that the loop's fingerprint always matches.
+stamp_prepared() {
+    local file="$1" at="$2" body sha
+    [ -f "$file" ] || return 1
+    [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+    body=$(mktemp) || return 1
+    if head -n 1 "$file" | grep -q '^<!-- deliver:prepared'; then
+        tail -n +2 "$file" > "$body"
+    else
+        cat "$file" > "$body"
+    fi
+    { echo "<!-- deliver:prepared -->"; cat "$body"; } > "$file"
+    rm -f "$body"
+    sha=$(prepared_sha "$file") || return 1
+    sed -i "1s/.*/<!-- deliver:prepared sha=$sha at=$at -->/" "$file"
 }
 
 # What the loop does with an issue of the toDefine column (see "Tri d'une

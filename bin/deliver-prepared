@@ -4,13 +4,26 @@ set -euo pipefail
 # shellcheck source=lib/deliver.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/deliver.sh"
 
-# The fingerprint /deliver:prepare writes in the marker of an issue body: the
-# same computation as the loop's, in one place.
-if [ "$#" -ne 2 ] || [ "$1" != "sha" ]; then
-    echo "usage : deliver-prepared sha <fichier du corps>" >&2
+# The marker /deliver:prepare writes on the first line of an issue body, with
+# the same fingerprint as the loop's, computed in one place.
+usage() {
+    echo "usage : deliver-prepared stamp <fichier du corps> <horodatage UTC> | deliver-prepared sha <fichier du corps>" >&2
     exit 1
-fi
-if ! prepared_sha "$2"; then
-    echo "fichier illisible : $2" >&2
-    exit 1
-fi
+}
+case "${1:-}" in
+    sha)
+        [ "$#" -eq 2 ] || usage
+        if ! prepared_sha "$2"; then
+            echo "fichier illisible : $2" >&2
+            exit 1
+        fi
+        ;;
+    stamp)
+        [ "$#" -eq 3 ] || usage
+        if ! stamp_prepared "$2" "$3"; then
+            echo "marqueur non écrit : fichier illisible ou horodatage invalide ($3, attendu : date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
+            exit 1
+        fi
+        ;;
+    *) usage ;;
+esac

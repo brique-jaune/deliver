@@ -543,8 +543,11 @@ prepare_session_of() {
 remove_prepare_worktree() {
     local worktree
     worktree=$(prepare_worktree "$root" "$1")
-    [ -e "$worktree" ] || return 0
-    act git -C "$root" worktree remove --force "$worktree" > /dev/null 2>&1 || act rm -rf "$worktree"
+    if [ -e "$worktree" ]; then
+        act git -C "$root" worktree remove --force "$worktree" > /dev/null 2>&1 || act rm -rf "$worktree"
+    fi
+    # A folder removed by hand leaves its worktree registered, which would
+    # refuse the next git worktree add.
     act git -C "$root" worktree prune > /dev/null 2>&1 || true
 }
 
@@ -576,12 +579,17 @@ forget_left_preparations() {
 }
 
 # Moves an issue ($1) whose preparation failed to needsHuman, with a comment
-# marked $2 that says why ($3) and how to relaunch.
+# marked $2 that says why ($3) and how to relaunch. When the move fails, no
+# comment and the mark stays: posted on an issue still in toDefine, the comment
+# would relaunch the preparation; the next pass tries again.
 give_back_preparation() {
     local number="$1" marker="$2" why="$3"
     remove_prepare_worktree "$number"
+    if ! act set_status "$number" "$STATUS_NEEDS_HUMAN"; then
+        report "$repo#$number : passage en « $STATUS_NEEDS_HUMAN » en échec ($SCOPE_HINT)"
+        return 1
+    fi
     drop_prepare_mark "$number"
-    change_status "$number" "$STATUS_NEEDS_HUMAN"
     act gh issue comment "$number" --body "<!-- deliver:$marker -->
 $why Regarde \`claude logs\`, puis remets le ticket en « $STATUS_TO_DEFINE » dans le projet pour relancer la préparation." > /dev/null
 }
@@ -598,8 +606,8 @@ triage_to_define() {
         if stalled "$current_session"; then
             stop_session "$id" || return 0
             R_SESSIONS[i]=$(jq -c --arg id "$id" 'map(select(.id != $id))' <<< "${R_SESSIONS[i]}")
-            give_back_preparation "$number" prepare-stalled "La préparation n'avance plus depuis $stall_minutes minutes : sa session est arrêtée."
-            report "$repo#$number préparation bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
+            give_back_preparation "$number" prepare-stalled "La préparation n'avance plus depuis $stall_minutes minutes : sa session est arrêtée." \
+                && report "$repo#$number préparation bloquée depuis $stall_minutes min : arrêtée, $STATUS_NEEDS_HUMAN"
         else
             report "$repo#$number en préparation$(session_suffix "$id")"
         fi
@@ -612,8 +620,8 @@ triage_to_define() {
     fi
     case "$state" in
         failed)
-            give_back_preparation "$number" prepare-failed "La préparation s'est terminée sans mettre le ticket à jour."
-            report "$repo#$number préparation sans résultat : $STATUS_NEEDS_HUMAN"
+            give_back_preparation "$number" prepare-failed "La préparation s'est terminée sans mettre le ticket à jour." \
+                && report "$repo#$number préparation sans résultat : $STATUS_NEEDS_HUMAN"
             ;;
         new) R_QUEUE[i]+="prepare $number"$'\n' ;;
         waiting\ *)
@@ -630,8 +638,11 @@ triage_to_define() {
 # Launches the preparation of an issue ($1) in a fresh throwaway worktree,
 # detached on the default branch of the remote.
 launch_prepare() {
-    local number="$1" worktree name base output mark
+    local number="$1" worktree name base output mark launched
     prepare_session || return 1
+    # Taken before the launch: the preparation takes its own time (the "at" of
+    # its marker) once started, never earlier.
+    launched=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     worktree=$(prepare_worktree "$root" "$number")
     name=$(prepare_session_name "$repo" "$number")
     remove_prepare_worktree "$number"
@@ -642,7 +653,7 @@ launch_prepare() {
         git -C "$root" rev-parse -q --verify refs/remotes/origin/main > /dev/null 9>&- && base=origin/main
     fi
     if ! act git -C "$root" worktree add -q --detach "$worktree" "$base" > /dev/null 2>&1 \
-        || ! output=$(cd "$root" && { [ "$dry_run" -eq 1 ] || cd "$worktree"; } && act env -u AUTO_DELIVER_LOCK_HELD claude --bg ${session_options[@]+"${session_options[@]}"} -n "$name" --permission-mode auto --remote-control "$name" --disallowedTools Edit Write NotebookEdit "/deliver:prepare --auto #$number"); then
+        || ! output=$(cd "$root" && { [ "$dry_run" -eq 1 ] || cd "$worktree"; } && act env -u AUTO_DELIVER_LOCK_HELD claude --bg ${session_options[@]+"${session_options[@]}"} -n "$name" --permission-mode auto --remote-control "$name" --disallowedTools Edit Write NotebookEdit -- "/deliver:prepare --auto #$number"); then
         report "$repo#$number : lancement de la préparation en échec"
         remove_prepare_worktree "$number"
         return 1
@@ -650,14 +661,14 @@ launch_prepare() {
     if [ "$dry_run" -eq 0 ]; then
         mark=$(prepare_mark "$repo" "$number")
         mkdir -p "$(dirname "$mark")"
-        date -u +%Y-%m-%dT%H:%M:%SZ > "$mark"
+        printf '%s\n' "$launched" > "$mark"
     fi
     report "$repo#$number préparation lancée$(session_suffix "$(session_id_of "$output")")"
     remember_session "$current" "$worktree" "$name" "$(session_id_of "$output")"
 }
 
 triage_repo() {
-    local i="$1" round="$2" sessions kept current_session number finished status worktree paused_id
+    local i="$1" round="$2" sessions kept current_session number finished status worktree paused_id prepared
     local memory_current memory_id line proposals due_status due_error url activity conflict comments reasons reason
     sessions=${R_SESSIONS[i]}
 
@@ -679,9 +690,9 @@ triage_repo() {
             esac
             if [ "$finished" -eq 1 ]; then
                 stop_session "$(jq -r .id <<< "$current_session")" || true
-                case "$number" in
-                    prepare-*) prepare_finished "${number#prepare-}" ;;
-                esac
+                if [ -n "$STATUS_TO_DEFINE" ] && prepared=$(prepared_issue "$number"); then
+                    prepare_finished "$prepared"
+                fi
                 continue
             fi
         fi

@@ -913,4 +913,27 @@ test_preparation_session_is_stopped_and_marked_due() {
     [ -d "$worktree" ] || fail "worktree laissé au passage"
 }
 
+test_topic_session_named_prepare_is_not_a_preparation() {
+    local worktree output
+    worktree=$(add_worktree deliver-prepare-release)
+    issues
+    sessions "$(session t1 "$worktree" "" background busy working)"
+    output=$("$STOP" 2>&1)
+    assert_contains "$(stub_log)" "claude stop t1" "session arrêtée"
+    assert_not_contains "$output" "préparation arrêtée" "pas une préparation"
+    [ ! -d "$XDG_STATE_HOME/deliver/prepare" ] || assert_eq "" "$(find "$XDG_STATE_HOME/deliver/prepare" -type f)" "aucun repère"
+}
+
+test_finished_preparation_session_owes_no_relaunch() {
+    local worktree
+    worktree="$SANDBOX/main/.claude/worktrees/deliver-prepare-68"
+    git -C "$SANDBOX/main" worktree add -q --detach "$worktree" main
+    config_set '.statuses.toDefine = "To be defined" | .statuses.backlog = "Backlog"'
+    issues "68:To be defined"
+    sessions "$(session p1 "$worktree" "deliver-prepare widgets#68" background idle "done")"
+    "$STOP" > /dev/null 2>&1
+    assert_contains "$(stub_log)" "claude stop p1" "session arrêtée"
+    [ ! -e "$XDG_STATE_HOME/deliver/prepare/acme__widgets__68" ] || fail "relance due après une préparation finie"
+}
+
 run_tests

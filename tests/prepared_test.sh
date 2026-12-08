@@ -139,4 +139,33 @@ test_unreadable_issue_fails() {
     assert_eq "1" "$?" "forme inattendue"
 }
 
+test_stamp_writes_the_marker_with_its_fingerprint() {
+    printf '%s\n' "$READY_LINE" "" "## Contexte" > "$SANDBOX/body.md"
+    "$PREPARED" stamp "$SANDBOX/body.md" 2026-11-30T11:00:00Z
+    assert_eq "0" "$?" "code de sortie"
+    assert_eq "<!-- deliver:prepared sha=$(fingerprint "$SANDBOX/body.md") at=2026-11-30T11:00:00Z -->" "$(head -n 1 "$SANDBOX/body.md")" "marqueur"
+    assert_eq "$READY_LINE" "$(sed -n 2p "$SANDBOX/body.md")" "ligne d'état gardée"
+    issue_state "$(cat "$SANDBOX/body.md")"
+    assert_eq "idle" "$(state)" "la boucle n'y voit rien de nouveau"
+}
+
+test_stamp_replaces_an_existing_marker() {
+    printf '%s\n' "<!-- deliver:prepared sha=abc at=2026-11-01T00:00:00Z -->" "$READY_LINE" > "$SANDBOX/body.md"
+    "$PREPARED" stamp "$SANDBOX/body.md" 2026-11-30T11:00:00Z
+    assert_eq "1" "$(grep -c '^<!-- deliver:prepared' "$SANDBOX/body.md")" "un seul marqueur"
+    assert_contains "$(head -n 1 "$SANDBOX/body.md")" "at=2026-11-30T11:00:00Z" "heure nouvelle"
+}
+
+test_stamp_refuses_a_bad_time() {
+    printf 'x\n' > "$SANDBOX/body.md"
+    "$PREPARED" stamp "$SANDBOX/body.md" "hier" > /dev/null 2>&1
+    assert_eq "1" "$?" "heure refusée"
+}
+
+test_sha_of_a_body_without_content_succeeds() {
+    printf 'marqueur\n' > "$SANDBOX/one.md"
+    "$PREPARED" sha "$SANDBOX/one.md" > /dev/null 2>&1
+    assert_eq "0" "$?" "corps sans contenu"
+}
+
 run_tests

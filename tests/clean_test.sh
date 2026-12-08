@@ -312,4 +312,13 @@ test_preparation_worktree_is_left_to_the_loop() {
     assert_eq "" "$output" "rien à dire"
 }
 
+test_topic_worktree_named_prepare_is_cleaned_as_before() {
+    local worktree output
+    worktree=$(add_worktree deliver-prepare-release)
+    stub_output gh.pr-list MERGED
+    output=$("$CLEAN")
+    assert_contains "$output" "supprimé deliver-prepare-release (PR fusionnée)" "compte rendu"
+    assert_removed "$worktree" worktree-deliver-prepare-release
+}
+
 run_tests

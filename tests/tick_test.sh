@@ -2131,7 +2131,7 @@ test_to_define_issue_is_prepared() {
     sessions
     stub_output claude "backgrounded · 9a8b7c6d · deliver-prepare widgets#68"
     output=$("$TICK")
-    assert_contains "$(stub_log)" "claude --bg -n deliver-prepare widgets#68 --permission-mode auto --remote-control deliver-prepare widgets#68 --disallowedTools Edit Write NotebookEdit /deliver:prepare --auto #68 @$worktree" "lancement dans le worktree jetable"
+    assert_contains "$(stub_log)" "claude --bg -n deliver-prepare widgets#68 --permission-mode auto --remote-control deliver-prepare widgets#68 --disallowedTools Edit Write NotebookEdit -- /deliver:prepare --auto #68 @$worktree" "lancement dans le worktree jetable"
     assert_contains "$output" "acme/widgets#68 préparation lancée (session 9a8b7c6d)" "compte rendu"
     assert_eq "" "$(git -C "$worktree" symbolic-ref -q HEAD)" "worktree détaché"
     [[ "$(cat "$(prepare_mark_file)" 2>/dev/null)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] || fail "repère de lancement : $(cat "$(prepare_mark_file)" 2>/dev/null)"
@@ -2326,6 +2326,42 @@ test_repository_without_to_define_reads_no_issue() {
     "$TICK" > /dev/null
     assert_not_contains "$(stub_log)" "gh issue view 68 --json body,comments" "aucune lecture"
     assert_not_contains "$(stub_log)" "/deliver:prepare" "aucune préparation"
+}
+
+test_topic_worktree_named_prepare_is_not_a_preparation() {
+    local worktree output
+    worktree=$(add_worktree deliver-prepare-release)
+    touch "$worktree/travail-en-cours"
+    issues
+    sessions "$(session t1 "$worktree" background idle "done")"
+    output=$("$TICK" 2>&1)
+    [ -e "$worktree/travail-en-cours" ] || fail "worktree de sujet supprimé"
+    assert_not_contains "$output" "value too great" "numéro non numérique"
+}
+
+test_registered_but_missing_preparation_worktree_is_recreated() {
+    local worktree
+    to_define_columns
+    worktree=$(prepare_worktree_of 68)
+    rm -rf "$worktree"
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    "$TICK" > /dev/null
+    [ -d "$worktree" ] || fail "worktree non recréé"
+    assert_contains "$(stub_log)" "/deliver:prepare --auto #68 @$worktree" "lancement"
+}
+
+test_failed_move_posts_no_comment_and_keeps_the_mark() {
+    local output
+    to_define_columns
+    set_prepare_mark 2026-11-30T12:00:00Z
+    issues "68:To be defined"
+    to_define_state "Il faudrait un bouton."
+    stub_exit gh.project-item-edit 1
+    output=$("$TICK")
+    assert_not_contains "$(stub_log)" "gh issue comment 68" "aucun commentaire sans déplacement"
+    [ -e "$(prepare_mark_file)" ] || fail "repère perdu"
+    assert_contains "$output" "passage en « Needs human » en échec" "compte rendu"
 }
 
 run_tests
