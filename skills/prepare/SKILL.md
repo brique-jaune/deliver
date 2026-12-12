@@ -57,7 +57,7 @@ Un corps dont la première ligne commence par `<!-- deliver:prepared` a déjà �
 
 Lire les fichiers listés par `deliver-config get '.conventions[]'` qui concernent le sujet (un dossier : les fichiers du sujet qu'il contient), la spec fonctionnelle si une règle métier change, et le code concerné, depuis le dépôt principal, sans rien modifier. Assez pour dire ce qui existe aujourd'hui (`chemin:ligne`), quelles parties changent et quels contrats bougent (route, schéma de données, migration, événement).
 
-Estimer la taille S, M ou L avec les critères de l'étape 2 de `${CLAUDE_PLUGIN_ROOT}/skills/manual/SKILL.md`.
+Estimer la taille S, M ou L avec les critères de l'étape 2 de `/deliver:manual` (`${CLAUDE_PLUGIN_ROOT}/skills/manual/etapes/2-cadrage.md`).
 
 ## 4. Inconnues
 
