@@ -233,11 +233,7 @@ session_settings_path() {
 # an empty configuration folder of its own instead of the human's, and git goes
 # through HTTPS with gh's credential helper, never through SSH nor the human's
 # SSH agent, so that both act with that token. The token goes through the
-# environment, never a process's arguments. A sandbox given there, unless
-# disabled, must work: by default Claude Code runs the commands without it when
-# a dependency is missing, and a background session would warn no one; the
-# session refuses to start instead, unless failIfUnavailable is false. Prints
-# why on failure.
+# environment, never a process's arguments. Prints why on failure.
 write_session_settings() {
     local file="$1" dir command errors token status reason temporary
     dir=$(dirname "$file")
@@ -268,9 +264,6 @@ write_session_settings() {
         return 1
     fi
     if ! DELIVER_SESSION_TOKEN="$token" DELIVER_SESSION_GH="$dir/gh" jq '.session.settings // {}
-        | if (.sandbox | type) == "object" and .sandbox.enabled != false and .sandbox.failIfUnavailable != false then
-            .sandbox.failIfUnavailable = true
-          else . end
         | if env.DELIVER_SESSION_TOKEN != "" then
             .env = ((.env // {}) + {
                 GH_TOKEN: env.DELIVER_SESSION_TOKEN,
@@ -289,22 +282,6 @@ write_session_settings() {
         echo "réglages des sessions non écrits ($file)"
         return 1
     fi
-}
-
-# Whether the delivery sessions require a working sandbox (see
-# write_session_settings), and, on Linux, which of its tools is missing: a
-# session would refuse to start, so nothing is launched. Prints the first
-# missing tool and fails, or prints nothing.
-missing_sandbox_tool() {
-    local tool
-    [ "$(config_get '(.session.settings.sandbox | type) == "object" and .session.settings.sandbox.enabled != false and .session.settings.sandbox.failIfUnavailable != false')" = "true" ] || return 0
-    [ "$(uname -s)" = "Linux" ] || return 0
-    for tool in ${DELIVER_SANDBOX_TOOLS:-bwrap socat}; do
-        if ! command -v "$tool" > /dev/null; then
-            echo "$tool"
-            return 1
-        fi
-    done
 }
 
 take_lock() {

@@ -367,11 +367,11 @@ test_each_invalid_local_value_is_reported() {
 }
 
 test_local_file_sets_the_delivery_sessions() {
-    write_local '{"session": {"tokenCommand": "cat token", "settings": {"sandbox": {"enabled": true}}}}'
+    write_local '{"session": {"tokenCommand": "cat token", "settings": {"model": "opus"}}}'
     "$CONFIG_BIN" check > /dev/null 2>&1
     assert_eq "0" "$?" "code de sortie"
     assert_eq "cat token" "$("$CONFIG_BIN" get .session.tokenCommand)" "commande du jeton"
-    assert_eq "true" "$("$CONFIG_BIN" get .session.settings.sandbox.enabled)" "réglages des sessions"
+    assert_eq "opus" "$("$CONFIG_BIN" get .session.settings.model)" "réglages des sessions"
 }
 
 test_delivery_sessions_are_refused_in_the_shared_file() {
@@ -434,10 +434,10 @@ test_show_lists_files_and_effective_values_with_their_origin() {
 
 test_show_gives_the_delivery_sessions_a_local_origin() {
     local output
-    write_local '{"session": {"tokenCommand": "cat token", "settings": {"sandbox": {"enabled": true}}}}'
+    write_local '{"session": {"tokenCommand": "cat token", "settings": {"model": "opus"}}}'
     output=$("$CONFIG_BIN" show 2>&1)
     assert_contains "$output" 'session.tokenCommand = "cat token" (local)' "commande du jeton"
-    assert_contains "$output" 'session.settings.sandbox.enabled = true (local)' "réglages des sessions"
+    assert_contains "$output" 'session.settings.model = "opus" (local)' "réglages des sessions"
 }
 
 test_show_without_local_file_says_so() {

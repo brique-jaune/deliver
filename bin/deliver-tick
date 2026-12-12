@@ -403,11 +403,7 @@ prepare_session() {
         return 0
     fi
     [ "$dry_run" -eq 0 ] || return 0
-    if ! error=$(missing_sandbox_tool); then
-        error="bac à sable indisponible ($error absent)"
-    elif ! error=$(write_session_settings "$file" 9>&-); then
-        :
-    else
+    if error=$(write_session_settings "$file" 9>&-); then
         return 0
     fi
     echo "${prefix}$repo : passage arrêté : $error" >&2
