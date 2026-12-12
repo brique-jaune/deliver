@@ -1157,7 +1157,7 @@ session_settings_file() {
 
 test_delivery_session_gets_its_token_and_settings_by_file() {
     local output file
-    write_local '{"session": {"tokenCommand": "pwd > \"$STUB_DIR/token.pwd\"; printf \"tok-123\\nignored\\n\"", "settings": {"sandbox": {"enabled": true}, "env": {"FOO": "1"}}}}'
+    write_local '{"session": {"tokenCommand": "pwd > \"$STUB_DIR/token.pwd\"; printf \"tok-123\\nignored\\n\"", "settings": {"model": "opus", "env": {"FOO": "1"}}}}'
     file=$(session_settings_file)
     issues 68
     output=$("$TICK")
@@ -1167,7 +1167,7 @@ test_delivery_session_gets_its_token_and_settings_by_file() {
     assert_eq "tok-123" "$(jq -r .env.GH_TOKEN "$file")" "jeton"
     assert_eq "tok-123" "$(jq -r .env.GITHUB_TOKEN "$file")" "jeton pour les autres outils"
     assert_eq "1" "$(jq -r .env.FOO "$file")" "env des réglages gardé"
-    assert_eq "true" "$(jq -r .sandbox.enabled "$file")" "réglages"
+    assert_eq "opus" "$(jq -r .model "$file")" "réglages"
     assert_eq "$(session_settings_dir)/gh" "$(jq -r .env.GH_CONFIG_DIR "$file")" "configuration de gh à part"
     assert_eq "700" "$(stat -c %a "$(session_settings_dir)/gh")" "configuration de gh privée"
     assert_eq "" "$(ls -A "$(session_settings_dir)/gh")" "configuration de gh vide"
@@ -1181,12 +1181,12 @@ test_delivery_session_gets_its_token_and_settings_by_file() {
 
 test_delivery_session_settings_without_token() {
     local file
-    write_local '{"session": {"settings": {"sandbox": {"enabled": true}}}}'
+    write_local '{"session": {"settings": {"model": "opus"}}}'
     file=$(session_settings_file)
     issues 68
     "$TICK" > /dev/null
     assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings $file -n deliver widgets#68" "lancement avec les réglages"
-    assert_eq '{"sandbox":{"enabled":true,"failIfUnavailable":true}}' "$(jq -c . "$file")" "réglages seuls"
+    assert_eq '{"model":"opus"}' "$(jq -c . "$file")" "réglages seuls, tels quels"
 }
 
 test_resumed_session_gets_the_settings_file() {
@@ -1243,77 +1243,6 @@ test_review_touch_up_is_not_reported_launched_without_token() {
     assert_not_contains "$output" "retouche lancée" "pas de retouche annoncée"
     assert_contains "$output" "jeton des sessions illisible (session.tokenCommand : code de sortie 4)" "compte rendu"
     assert_not_contains "$(stub_log)" "claude --bg" "aucune retouche"
-}
-
-test_enabled_sandbox_must_be_available() {
-    local file
-    write_local '{"session": {"settings": {"sandbox": {"enabled": true}}}}'
-    file=$(session_settings_file)
-    issues 68
-    "$TICK" > /dev/null
-    assert_eq "true" "$(jq -r .sandbox.failIfUnavailable "$file")" "session refusée sans bac à sable en état de marche"
-}
-
-test_sandbox_availability_choice_is_kept() {
-    local file
-    write_local '{"session": {"settings": {"sandbox": {"enabled": true, "failIfUnavailable": false}}}}'
-    file=$(session_settings_file)
-    issues 68
-    "$TICK" > /dev/null
-    assert_eq "false" "$(jq -r .sandbox.failIfUnavailable "$file")" "choix explicite gardé"
-}
-
-test_disabled_sandbox_is_left_alone() {
-    local file
-    write_local '{"session": {"tokenCommand": "echo tok"}}'
-    file=$(session_settings_file)
-    issues 68
-    "$TICK" > /dev/null
-    assert_eq "null" "$(jq -c .sandbox "$file")" "pas de bac à sable ajouté"
-    write_local '{"session": {"settings": {"sandbox": {"enabled": false}}}}'
-    DELIVER_SANDBOX_TOOLS="deliver-absent-tool" "$TICK" > /dev/null
-    assert_eq '{"enabled":false}' "$(jq -c .sandbox "$file")" "bac à sable désactivé laissé tel quel, sans vérification"
-}
-
-test_sandbox_without_enabled_must_be_available() {
-    local file
-    write_local '{"session": {"settings": {"sandbox": {"allowUnsandboxedCommands": false}}}}'
-    file=$(session_settings_file)
-    issues 68
-    "$TICK" > /dev/null
-    assert_eq "true" "$(jq -r .sandbox.failIfUnavailable "$file")" "bac à sable activé ailleurs"
-}
-
-test_only_an_explicit_false_keeps_the_sandbox_optional() {
-    local file
-    write_local '{"session": {"settings": {"sandbox": {"enabled": true, "failIfUnavailable": null}}}}'
-    file=$(session_settings_file)
-    issues 68
-    "$TICK" > /dev/null
-    assert_eq "true" "$(jq -r .sandbox.failIfUnavailable "$file")" "null remplacé"
-}
-
-test_missing_sandbox_tool_launches_nothing() {
-    local worktree output status
-    worktree=$(add_worktree deliver-69)
-    write_local '{"session": {"tokenCommand": "echo tok", "settings": {"sandbox": {"enabled": true}}}}'
-    issues 68 69
-    sessions "$(session a1 "$worktree" background idle blocked)"
-    transcript_aged a1 5
-    output=$(DELIVER_SANDBOX_TOOLS="bwrap deliver-absent-tool" "$TICK" 2>&1)
-    status=$?
-    assert_eq "1" "$status" "code de sortie"
-    assert_contains "$output" "passage arrêté : bac à sable indisponible (deliver-absent-tool absent)" "compte rendu"
-    assert_not_contains "$(stub_log)" "claude --bg" "aucun lancement"
-    assert_not_contains "$(stub_log)" "claude stop" "session en pause gardée"
-    assert_not_contains "$(stub_log)" "gh project item-edit" "statut inchangé"
-}
-
-test_optional_sandbox_needs_no_tool() {
-    write_local '{"session": {"settings": {"sandbox": {"enabled": true, "failIfUnavailable": false}}}}'
-    issues 68
-    DELIVER_SANDBOX_TOOLS="deliver-absent-tool" "$TICK" > /dev/null
-    assert_contains "$(stub_log)" "claude --bg -w deliver-68 --settings" "lancement"
 }
 
 test_session_environment_overrides_the_given_one() {

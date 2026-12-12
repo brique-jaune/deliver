@@ -187,13 +187,13 @@ Il est lu depuis le dépôt principal même dans un worktree ; la variable `DELI
 
 ### Sessions de livraison restreintes : clé `session`
 
-Par défaut, une session de livraison agit avec le jeton `gh` de l'humain et peut lire tout ce qu'il peut lire. La clé `session` des réglages locaux la restreint (modèle de menace et raisons : `docs/design.md`, « Modèle de menace » ; `/deliver:setup` guide la mise en place) :
+Par défaut, une session de livraison agit avec le jeton `gh` de l'utilisateur système qui lance la boucle et peut lire tout ce qu'il peut lire. Pour la restreindre, la boucle tourne sous un utilisateur système dédié, dont `gh` est connecté à un compte GitHub machine au rôle `Write`, sans les identifiants de l'humain (modèle de menace et raisons : `docs/design.md`, « Modèle de menace » ; `/deliver:setup` guide la mise en place). La clé `session` des réglages locaux, facultative, donne aux sessions de livraison un autre jeton que celui de `gh` ou des réglages Claude Code à elles :
 
 ```json
 {
   "session": {
     "tokenCommand": "cat ~/.config/deliver/token",
-    "settings": { "sandbox": { "enabled": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true } }
+    "settings": { "model": "opus" }
   }
 }
 ```
@@ -201,9 +201,9 @@ Par défaut, une session de livraison agit avec le jeton `gh` de l'humain et peu
 | Clé | Rôle |
 |---|---|
 | `session.tokenCommand` | ligne de shell, lancée à la racine du dépôt principal, dont la première ligne de sortie est le jeton des sessions de livraison : celui d'un compte machine au rôle `Write`, jamais celui de l'humain |
-| `session.settings` | réglages Claude Code (objet) des seules sessions de livraison : bac à sable, refus de lecture des identifiants de l'humain, refus d'écriture des fichiers d'où du code tournerait hors du bac à sable ; `env`, s'il est donné, est un objet |
+| `session.settings` | réglages Claude Code (objet) des seules sessions de livraison ; `env`, s'il est donné, est un objet |
 
-Quand `session` est réglée, `deliver-tick` écrit à chaque passage qui lance ou reprend une session un fichier de réglages privé (dossier `700`, fichier `600`), hors du dépôt où les sessions peuvent écrire : `${XDG_STATE_HOME:-~/.local/state}/deliver/<dépôt>-<empreinte>/settings.json` (`deliver-session path` le donne). Il contient `session.settings` (avec `sandbox.failIfUnavailable` à `true` dès qu'un bac à sable y est donné, sauf `enabled` ou `failIfUnavailable` à `false` : sans ses dépendances, le bac à sable se désactiverait sur un simple avertissement, et la session refuse plutôt de démarrer ; sous Linux, `deliver-tick` vérifie d'abord `bwrap` et `socat`, et arrête le passage s'il en manque un : « passage arrêté : bac à sable indisponible (socat absent) »), plus, avec `tokenCommand`, un bloc `env` qui remplace les mêmes clés de `session.settings.env` : `GH_TOKEN` et `GITHUB_TOKEN` (le jeton restreint), `GH_CONFIG_DIR` (dossier vide à part : `gh` ne lit pas la configuration de l'humain), `GIT_CONFIG_*` (`git` passe par HTTPS avec `gh auth git-credential`, les adresses SSH de GitHub réécrites), `GIT_SSH_COMMAND=false` et `SSH_AUTH_SOCK` vide (ni SSH ni agent SSH de l'humain). Chaque lancement et chaque reprise reçoit `--settings <ce fichier>` : le jeton ne passe jamais dans les arguments d'un processus. Un `tokenCommand` en échec ou à la sortie vide arrête le passage avant tout lancement ou arrêt de session (« passage arrêté : jeton des sessions illisible (session.tokenCommand : <raison>) »). Sans `session`, le fichier est supprimé s'il en reste un.
+Quand `session` est réglée, `deliver-tick` écrit à chaque passage qui lance ou reprend une session un fichier de réglages privé (dossier `700`, fichier `600`), hors du dépôt où les sessions peuvent écrire : `${XDG_STATE_HOME:-~/.local/state}/deliver/<dépôt>-<empreinte>/settings.json` (`deliver-session path` le donne). Il contient `session.settings`, tel quel, plus, avec `tokenCommand`, un bloc `env` qui remplace les mêmes clés de `session.settings.env` : `GH_TOKEN` et `GITHUB_TOKEN` (le jeton restreint), `GH_CONFIG_DIR` (dossier vide à part : `gh` ne lit pas la configuration de l'humain), `GIT_CONFIG_*` (`git` passe par HTTPS avec `gh auth git-credential`, les adresses SSH de GitHub réécrites), `GIT_SSH_COMMAND=false` et `SSH_AUTH_SOCK` vide (ni SSH ni agent SSH de l'humain). Chaque lancement et chaque reprise reçoit `--settings <ce fichier>` : le jeton ne passe jamais dans les arguments d'un processus. Un `tokenCommand` en échec ou à la sortie vide arrête le passage avant tout lancement ou arrêt de session (« passage arrêté : jeton des sessions illisible (session.tokenCommand : <raison>) »). Sans `session`, le fichier est supprimé s'il en reste un.
 
 Un réglage entier (`board.number`, `loop.maxParallel`, `loop.stallMinutes`, `memory.tidyDays`) peut s'écrire `7`, `7.0` ou `7e0` : il est relu en entier simple. Les cinq colonnes doivent être distinctes. Ni `board.statusField` ni les noms de colonnes ne peuvent contenir de guillemet droit (`"`) : ils servent, entre guillemets, de filtre à la lecture du board. Toute autre clé de `commands` doit être une chaîne.
 

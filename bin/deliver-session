@@ -20,10 +20,6 @@ case "$1" in
             echo "aucun réglage des sessions de livraison (clé session de $(local_config_path))" >&2
             exit 78
         fi
-        if ! error=$(missing_sandbox_tool); then
-            echo "bac à sable indisponible ($error absent)" >&2
-            exit 1
-        fi
         file=$(session_settings_path)
         if ! error=$(write_session_settings "$file"); then
             echo "$error" >&2
